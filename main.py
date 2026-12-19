@@ -1,7 +1,10 @@
 
+"""Main controller for T.A ALPHA - GOLD AI."""
+
 from data.mt5_connector import (
     connect_mt5,
     get_market_data,
+    get_symbol_metadata,
     disconnect_mt5,
 )
 
@@ -12,6 +15,8 @@ from reports.trade_report import generate_trade_report
 
 
 def run_analysis():
+    connected = False
+
     print("=" * 50)
     print("       T.A ALPHA - GOLD AI")
     print("       XAUUSD ANALYSIS SYSTEM")
@@ -19,43 +24,58 @@ def run_analysis():
 
     try:
         account = connect_mt5()
+        connected = True
 
         print("\nMT5 CONNECTION: SUCCESS")
         print("Account:", account["login"])
         print("Server:", account["server"])
         print("Currency:", account["currency"])
         print("Balance:", account["balance"])
+        print("Equity:", account["equity"])
+        print("Trade mode:", account["trade_mode"])
 
-        if account["currency"] != "USC":
-            raise RuntimeError(
-                "Expected a Cent account with USC currency."
-            )
+        if account["balance"] <= 0:
+            raise RuntimeError("Invalid account balance.")
 
-        if account["balance"] < 1000:
-            print("WARNING: Balance differs from expected 1000 USC.")
+        if account["equity"] <= 0:
+            raise RuntimeError("Invalid account equity.")
 
-        h1_data = get_market_data("H1")
-        m15_data = get_market_data("M15")
+        symbol_info = get_symbol_metadata()
+
+        print("\nSYMBOL:", symbol_info["symbol"])
+        print("Digits:", symbol_info["digits"])
+        print("Tick size:", symbol_info["tick_size"])
+        print("Tick value:", symbol_info["tick_value"])
+        print("Minimum volume:", symbol_info["volume_min"])
+        print("Maximum volume:", symbol_info["volume_max"])
+        print("Volume step:", symbol_info["volume_step"])
+
+        # Read completed candles only.
+        h1_data = get_market_data("H1", bars=300)
+        m15_data = get_market_data("M15", bars=300)
 
         h1_analysis = analyze_trend(h1_data)
         m15_analysis = analyze_trend(m15_data)
 
         fundamental = create_fundamental_report()
 
+        # Daily history is not connected yet.
+        # Never assume that daily trades or losses are zero.
         daily_limits = check_daily_limits(
-            trades_today=0,
-            losses_today=0,
+            trades_today=None,
+            losses_today=None,
         )
 
         signal = "WAIT"
+
         reasons = [
-            "Fundamental data is not connected yet.",
+            "Daily trade history is not connected.",
+            "Fundamental news data is not connected yet.",
             "Entry confirmation engine is not implemented yet.",
-            "Risk and trade limits must be verified.",
+            "No BUY or SELL signal is authorized at this stage.",
         ]
 
-        if not daily_limits["allowed"]:
-            reasons.append(daily_limits["reason"])
+        reasons.append(daily_limits["reason"])
 
         report = generate_trade_report(
             technical={
@@ -71,9 +91,16 @@ def run_analysis():
 
         print("\nDECISION:", report["decision"])
         print("CONFIDENCE:", report["confidence_percent"], "%")
+
         print("\nH1 TREND:", h1_analysis["trend"])
         print("M15 TREND:", m15_analysis["trend"])
+
+        print("\nH1 RSI:", h1_analysis["rsi"])
+        print("M15 RSI:", m15_analysis["rsi"])
+
         print("\nFUNDAMENTAL COVERAGE:", fundamental["coverage"], "%")
+
+        print("\nDAILY LIMIT STATUS:", daily_limits["status"])
 
         print("\nREASONS:")
         for reason in report["reasons"]:
@@ -84,9 +111,13 @@ def run_analysis():
 
     except Exception as error:
         print("\nSYSTEM ERROR:", error)
+        print("DECISION: WAIT")
+        print("No trading action is authorized.")
 
     finally:
-        disconnect_mt5()
+        if connected:
+            disconnect_mt5()
+            print("\nMT5 CONNECTION: CLOSED")
 
 
 if __name__ == "__main__":
