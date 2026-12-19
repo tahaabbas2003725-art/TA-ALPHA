@@ -1,0 +1,4 @@
+
+MetaTrader5==5.0.6231
+numpy==1.26.4
+pandas==2.2.3
