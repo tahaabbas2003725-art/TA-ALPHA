@@ -1,4 +1,5 @@
 
+"""Read-only MetaTrader 5 connector."""
 import MetaTrader5 as mt5
 import pandas as pd
 
@@ -6,40 +7,58 @@ from config import SYMBOL, DEMO_MODE
 
 
 def connect_mt5():
-    """Connect to MT5 in read-only analysis mode."""
-
     if not mt5.initialize():
-        raise RuntimeError(
-            f"MT5 connection failed: {mt5.last_error()}"
-        )
+        raise RuntimeError(f"MT5 initialization failed: {mt5.last_error()}")
 
     account = mt5.account_info()
 
     if account is None:
         mt5.shutdown()
-        raise RuntimeError("Unable to read MT5 account information.")
+        raise RuntimeError("Cannot read MT5 account.")
 
     if DEMO_MODE and account.trade_mode != mt5.ACCOUNT_TRADE_MODE_DEMO:
         mt5.shutdown()
-        raise RuntimeError("Safety check failed: Demo account required.")
+        raise RuntimeError("DEMO account required. Connection rejected.")
 
     return {
         "login": account.login,
         "server": account.server,
         "currency": account.currency,
-        "balance": account.balance,
-        "equity": account.equity,
+        "balance": float(account.balance),
+        "equity": float(account.equity),
         "company": account.company,
+        "trade_mode": int(account.trade_mode),
+    }
+
+
+def get_symbol_metadata():
+    if not mt5.symbol_select(SYMBOL, True):
+        raise RuntimeError(f"Symbol unavailable: {SYMBOL}")
+
+    info = mt5.symbol_info(SYMBOL)
+
+    if info is None:
+        raise RuntimeError("Cannot read symbol specifications.")
+
+    return {
+        "symbol": SYMBOL,
+        "digits": info.digits,
+        "point": info.point,
+        "tick_size": info.trade_tick_size,
+        "tick_value": info.trade_tick_value,
+        "volume_min": info.volume_min,
+        "volume_max": info.volume_max,
+        "volume_step": info.volume_step,
+        "contract_size": info.trade_contract_size,
     }
 
 
 def get_market_data(timeframe, bars=300):
-    """Read historical candles from MT5. No orders are sent."""
-
     if not mt5.terminal_info():
         raise RuntimeError("MT5 is not connected.")
 
     timeframe_map = {
+        "M5": mt5.TIMEFRAME_M5,
         "M15": mt5.TIMEFRAME_M15,
         "H1": mt5.TIMEFRAME_H1,
         "H4": mt5.TIMEFRAME_H4,
@@ -51,23 +70,27 @@ def get_market_data(timeframe, bars=300):
     if timeframe not in timeframe_map:
         raise ValueError("Unsupported timeframe.")
 
+    if not isinstance(bars, int) or bars < 2:
+        raise ValueError("bars must be at least 2.")
+
     if not mt5.symbol_select(SYMBOL, True):
         raise RuntimeError(f"Symbol unavailable: {SYMBOL}")
 
+    # Start at position 1 to exclude the incomplete candle.
     rates = mt5.copy_rates_from_pos(
         SYMBOL,
         timeframe_map[timeframe],
-        0,
+        1,
         bars
     )
 
     if rates is None or len(rates) == 0:
-        raise RuntimeError("No market data received.")
+        raise RuntimeError(f"No market data: {mt5.last_error()}")
 
     data = pd.DataFrame(rates)
-    data["time"] = pd.to_datetime(data["time"], unit="s")
+    data["time"] = pd.to_datetime(data["time"], unit="s", utc=True)
 
-    return data
+    return data.sort_values("time").reset_index(drop=True)
 
 
 def disconnect_mt5():
