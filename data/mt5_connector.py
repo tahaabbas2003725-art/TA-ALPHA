@@ -97,15 +97,12 @@ def disconnect_mt5():
     mt5.shutdown()
 
 
+
 def get_daily_trade_history():
-    """Read today's closed trading positions from MT5 history.
-    Read-only: never sends or modifies orders.
-    """
+    """Read trading deals only. Ignore deposits and withdrawals."""
 
     from datetime import datetime, timezone, timedelta
-    import MetaTrader5 as mt5
 
-    # Read recent deal history to identify the broker's server-time offset.
     utc_now = datetime.now(timezone.utc)
 
     deals = mt5.history_deals_get(
@@ -116,17 +113,36 @@ def get_daily_trade_history():
     if deals is None:
         return {
             "status": "UNKNOWN",
-            "reason": f"Cannot read MT5 history: {mt5.last_error()}",
+            "reason": f"MT5 history error: {mt5.last_error()}",
         }
 
-    if len(deals) == 0:
+    # Keep trading deals only. Ignore deposits, withdrawals and balance operations.
+    trading_entries = (
+        mt5.DEAL_ENTRY_IN,
+        mt5.DEAL_ENTRY_OUT,
+        mt5.DEAL_ENTRY_INOUT,
+        mt5.DEAL_ENTRY_OUT_BY,
+    )
+
+    trading_deals = [
+        deal for deal in deals
+        if deal.type in (
+            mt5.DEAL_TYPE_BUY,
+            mt5.DEAL_TYPE_SELL,
+        )
+        and deal.entry in trading_entries
+    ]
+
+    if not trading_deals:
         return {
-            "status": "UNKNOWN",
-            "reason": "No recent deals available to determine server time.",
+            "status": "OK",
+            "trades_today": 0,
+            "losses_today": 0,
+            "reason": "No trading deals found in the retrieved history.",
         }
 
     return {
         "status": "UNKNOWN",
-        "reason": "Server timezone must be verified before counting daily trades.",
-        "deals_read": len(deals),
+        "reason": "Trading deals found, but daily position grouping is not implemented yet.",
+        "trading_deals_found": len(trading_deals),
     }
