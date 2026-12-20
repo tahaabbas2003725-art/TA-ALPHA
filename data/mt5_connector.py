@@ -95,3 +95,38 @@ def get_market_data(timeframe, bars=300):
 
 def disconnect_mt5():
     mt5.shutdown()
+
+
+def get_daily_trade_history():
+    """Read today's closed trading positions from MT5 history.
+    Read-only: never sends or modifies orders.
+    """
+
+    from datetime import datetime, timezone, timedelta
+    import MetaTrader5 as mt5
+
+    # Read recent deal history to identify the broker's server-time offset.
+    utc_now = datetime.now(timezone.utc)
+
+    deals = mt5.history_deals_get(
+        utc_now - timedelta(days=10),
+        utc_now
+    )
+
+    if deals is None:
+        return {
+            "status": "UNKNOWN",
+            "reason": f"Cannot read MT5 history: {mt5.last_error()}",
+        }
+
+    if len(deals) == 0:
+        return {
+            "status": "UNKNOWN",
+            "reason": "No recent deals available to determine server time.",
+        }
+
+    return {
+        "status": "UNKNOWN",
+        "reason": "Server timezone must be verified before counting daily trades.",
+        "deals_read": len(deals),
+    }
