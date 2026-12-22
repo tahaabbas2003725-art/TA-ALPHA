@@ -5,6 +5,7 @@ from data.mt5_connector import (
     connect_mt5,
     get_market_data,
     get_symbol_metadata,
+    get_daily_trade_history,
     disconnect_mt5,
 )
 
@@ -59,21 +60,43 @@ def run_analysis():
 
         fundamental = create_fundamental_report()
 
-        # Daily history is not connected yet.
-        # Never assume that daily trades or losses are zero.
-        daily_limits = check_daily_limits(
-            trades_today=None,
-            losses_today=None,
-        )
+        # Read daily trading history from MT5.
+        daily_history = get_daily_trade_history()
+
+        if daily_history.get("status") == "OK":
+            daily_limits = check_daily_limits(
+                trades_today=daily_history["trades_today"],
+                losses_today=daily_history["losses_today"],
+            )
+        else:
+            daily_limits = check_daily_limits(
+                trades_today=None,
+                losses_today=None,
+            )
 
         signal = "WAIT"
 
-        reasons = [
-            "Daily trade history is not connected.",
-            "Fundamental news data is not connected yet.",
-            "Entry confirmation engine is not implemented yet.",
-            "No BUY or SELL signal is authorized at this stage.",
-        ]
+        reasons = []
+
+        if daily_history.get("status") != "OK":
+            reasons.append(
+                "Daily trade history is unavailable or uncertain."
+            )
+            reasons.append(daily_history.get("reason", "Unknown history error."))
+        else:
+            reasons.append(
+                "Daily trading history retrieved from MT5."
+            )
+
+        reasons.append(
+            "Fundamental news data is not connected yet."
+        )
+        reasons.append(
+            "Entry confirmation engine is not implemented yet."
+        )
+        reasons.append(
+            "No BUY or SELL signal is authorized at this stage."
+        )
 
         reasons.append(daily_limits["reason"])
 
@@ -99,6 +122,10 @@ def run_analysis():
         print("M15 RSI:", m15_analysis["rsi"])
 
         print("\nFUNDAMENTAL COVERAGE:", fundamental["coverage"], "%")
+
+        print("\nDAILY HISTORY STATUS:", daily_history.get("status"))
+        print("TRADES TODAY:", daily_history.get("trades_today", "UNKNOWN"))
+        print("LOSSES TODAY:", daily_history.get("losses_today", "UNKNOWN"))
 
         print("\nDAILY LIMIT STATUS:", daily_limits["status"])
 
