@@ -1,14 +1,12 @@
 
-"""Free US economic data collector for T.A ALPHA - GOLD AI."""
+"""Historical US economic data for T.A ALPHA - GOLD AI."""
 
 import json
 import urllib.request
 from datetime import datetime, timezone
 
 
-BLS_API_URL = (
-    "https://api.bls.gov/publicAPI/v1/timeseries/data/"
-)
+BLS_API_URL = "https://api.bls.gov/publicAPI/v1/timeseries/data/"
 
 BLS_SERIES = {
     "CPI": "CUUR0000SA0",
@@ -18,65 +16,54 @@ BLS_SERIES = {
 
 
 def fetch_bls_data():
-    """Fetch official US CPI, unemployment and payroll data."""
+    """Fetch and analyze historical US economic indicators."""
+
+    current_year = datetime.now(timezone.utc).year
 
     payload = {
-        "seriesid": list(BLS_SERIES.values())
+        "seriesid": list(BLS_SERIES.values()),
+        "startyear": str(current_year - 2),
+        "endyear": str(current_year),
     }
 
     request = urllib.request.Request(
         BLS_API_URL,
         data=json.dumps(payload).encode("utf-8"),
-        headers={
-            "Content-Type": "application/json",
-            "User-Agent": "TA-ALPHA-GOLD-AI/1.0",
-        },
+        headers={"Content-Type": "application/json"},
         method="POST",
     )
 
     try:
-        with urllib.request.urlopen(
-            request,
-            timeout=25,
-        ) as response:
-            result = json.loads(
-                response.read().decode("utf-8")
-            )
+        with urllib.request.urlopen(request, timeout=30) as response:
+            result = json.loads(response.read().decode("utf-8"))
 
         if result.get("status") != "REQUEST_SUCCEEDED":
             return {
                 "status": "ERROR",
                 "reason": str(result.get("message")),
-                "source": "US Bureau of Labor Statistics",
             }
-
-        series_results = result["Results"]["series"]
 
         output = {}
 
-        for series in series_results:
-
+        for series in result["Results"]["series"]:
             series_id = series["seriesID"]
 
-            factor_name = next(
+            name = next(
                 (
-                    name
-                    for name, code in BLS_SERIES.items()
-                    if code == series_id
+                    key for key, value in BLS_SERIES.items()
+                    if value == series_id
                 ),
                 None,
             )
 
-            if factor_name is None:
+            if name is None:
                 continue
 
             observations = []
 
             for item in series.get("data", []):
-
                 period = item.get("period", "")
 
-                # Ignore annual averages and non-monthly periods.
                 if not (
                     period.startswith("M")
                     and period[1:].isdigit()
@@ -85,56 +72,108 @@ def fetch_bls_data():
                     continue
 
                 try:
-                    value = float(item["value"])
                     year = int(item["year"])
                     month = int(period[1:])
+                    value = float(item["value"])
                 except (ValueError, TypeError, KeyError):
                     continue
 
                 observations.append({
                     "year": year,
                     "month": month,
-                    "period": item.get("periodName"),
+                    "date": f"{year:04d}-{month:02d}",
                     "value": value,
-                    "observation_date": (
-                        f"{year:04d}-{month:02d}"
-                    ),
-                    "footnotes": item.get("footnotes", []),
                 })
 
             observations.sort(
-                key=lambda item: (
-                    item["year"],
-                    item["month"],
-                ),
-                reverse=True,
+                key=lambda x: (x["year"], x["month"])
             )
 
+            # Keep the latest 13 monthly observations.
+            observations = observations[-13:]
+
             if observations:
-                output[factor_name] = {
+                output[name] = {
                     "series_id": series_id,
-                    "latest": observations[0],
+                    "observations": observations,
+                    "latest": observations[-1],
                     "previous": (
-                        observations[1]
-                        if len(observations) > 1
+                        observations[-2]
+                        if len(observations) >= 2
                         else None
-                    ),
-                    "source": (
-                        "US Bureau of Labor Statistics (BLS)"
                     ),
                 }
 
         missing = [
-            name
-            for name in BLS_SERIES
+            name for name in BLS_SERIES
             if name not in output
         ]
 
+        # CPI calculations.
+        if "CPI" in output:
+            cpi = output["CPI"]
+            latest = cpi["latest"]
+            previous = cpi["previous"]
+
+            cpi["monthly_change_percent"] = None
+            cpi["yearly_change_percent"] = None
+
+            if previous and previous["value"] != 0:
+                cpi["monthly_change_percent"] = round(
+                    (
+                        latest["value"] / previous["value"] - 1
+                    ) * 100,
+                    3,
+                )
+
+            year_ago = next(
+                (
+                    item for item in cpi["observations"]
+                    if item["year"] == latest["year"] - 1
+                    and item["month"] == latest["month"]
+                ),
+                None,
+            )
+
+            if year_ago and year_ago["value"] != 0:
+                cpi["yearly_change_percent"] = round(
+                    (
+                        latest["value"] / year_ago["value"] - 1
+                    ) * 100,
+                    3,
+                )
+
+        # Unemployment calculations.
+        if "UNEMPLOYMENT" in output:
+            unemployment = output["UNEMPLOYMENT"]
+            latest = unemployment["latest"]
+            previous = unemployment["previous"]
+
+            unemployment["monthly_change_percentage_points"] = None
+
+            if previous:
+                unemployment["monthly_change_percentage_points"] = round(
+                    latest["value"] - previous["value"],
+                    3,
+                )
+
+        # Nonfarm payroll calculations.
+        if "NONFARM_PAYROLLS" in output:
+            payrolls = output["NONFARM_PAYROLLS"]
+            latest = payrolls["latest"]
+            previous = payrolls["previous"]
+
+            payrolls["monthly_change_thousands"] = None
+
+            if previous:
+                payrolls["monthly_change_thousands"] = round(
+                    latest["value"] - previous["value"],
+                    3,
+                )
+
         return {
             "status": "PARTIAL" if missing else "OK",
-            "retrieved_at": datetime.now(
-                timezone.utc
-            ).isoformat(),
+            "retrieved_at": datetime.now(timezone.utc).isoformat(),
             "source": "US Bureau of Labor Statistics",
             "data": output,
             "missing": missing,
@@ -144,39 +183,41 @@ def fetch_bls_data():
         return {
             "status": "ERROR",
             "reason": str(error),
-            "source": "US Bureau of Labor Statistics",
         }
 
 
 if __name__ == "__main__":
-
     report = fetch_bls_data()
 
     print("=" * 50)
-    print("T.A ALPHA - US ECONOMIC DATA")
+    print("T.A ALPHA - ECONOMIC HISTORY")
     print("=" * 50)
-
     print("STATUS:", report["status"])
 
     if report["status"] in ("OK", "PARTIAL"):
-
         for name, item in report["data"].items():
-
-            latest = item["latest"]
-
             print("\nINDICATOR:", name)
-            print("VALUE:", latest["value"])
-            print("PERIOD:", latest["observation_date"])
-            print("SOURCE:", item["source"])
+            print("LATEST:", item["latest"])
+            print("PREVIOUS:", item["previous"])
+            print("HISTORY COUNT:", len(item["observations"]))
 
-            if item["previous"]:
+            if name == "CPI":
+                print("MONTHLY CHANGE %:", item["monthly_change_percent"])
+                print("YEARLY CHANGE %:", item["yearly_change_percent"])
+
+            elif name == "UNEMPLOYMENT":
                 print(
-                    "PREVIOUS:",
-                    item["previous"]["value"],
+                    "MONTHLY CHANGE (POINTS):",
+                    item["monthly_change_percentage_points"],
                 )
 
-        if report["missing"]:
-            print("\nMISSING:", report["missing"])
+            elif name == "NONFARM_PAYROLLS":
+                print(
+                    "MONTHLY CHANGE (THOUSANDS):",
+                    item["monthly_change_thousands"],
+                )
+
+        print("\nMISSING:", report["missing"])
 
     else:
         print("ERROR:", report["reason"])
