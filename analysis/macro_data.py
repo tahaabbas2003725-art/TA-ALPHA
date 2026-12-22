@@ -1,63 +1,64 @@
 
-"""Fetch macroeconomic market data from FRED."""
+"""Fetch macroeconomic data automatically through Windows curl."""
 
 import csv
 import io
-import urllib.request
+import subprocess
 from datetime import datetime, timezone
 
 
 FRED_URL = "https://fred.stlouisfed.org/graph/fredgraph.csv?id="
 
 SERIES = {
-    "USD_INDEX": {
-        "id": "DTWEXBGS",
-        "max_age_days": 10,
-    },
-    "TREASURY_2Y": {
-        "id": "DGS2",
-        "max_age_days": 10,
-    },
-    "TREASURY_10Y": {
-        "id": "DGS10",
-        "max_age_days": 10,
-    },
-    "FED_FUNDS": {
-        "id": "FEDFUNDS",
-        "max_age_days": 60,
-    },
+    "USD_INDEX": {"id": "DTWEXBGS", "max_age_days": 10},
+    "TREASURY_2Y": {"id": "DGS2", "max_age_days": 10},
+    "TREASURY_10Y": {"id": "DGS10", "max_age_days": 10},
+    "FED_FUNDS": {"id": "FEDFUNDS", "max_age_days": 60},
 }
 
 
 def fetch_series(series_id, max_age_days):
     url = FRED_URL + series_id
 
-    request = urllib.request.Request(
-        url,
-        headers={"User-Agent": "TA-ALPHA-GOLD-AI/1.0"},
+    result = subprocess.run(
+        [
+            "curl.exe",
+            "-L",
+            "--fail",
+            "--silent",
+            "--show-error",
+            "--max-time",
+            "90",
+            url,
+        ],
+        capture_output=True,
+        text=True,
+        encoding="utf-8-sig",
+        timeout=100,
+        check=True,
     )
 
-    with urllib.request.urlopen(request, timeout=30) as response:
-        content = response.read().decode("utf-8-sig")
-
-    reader = csv.DictReader(io.StringIO(content))
+    reader = csv.DictReader(io.StringIO(result.stdout))
     rows = []
 
     for row in reader:
-        date_value = row.get("observation_date") or row.get("DATE")
+        date_text = (
+            row.get("observation_date")
+            or row.get("DATE")
+        )
         value_text = row.get(series_id)
 
-        if not date_value or not value_text:
+        if not date_text or not value_text:
             continue
 
         if value_text.strip() in ("", "."):
             continue
 
         try:
-            value = float(value_text)
             date = datetime.strptime(
-                date_value.strip(), "%Y-%m-%d"
+                date_text.strip(), "%Y-%m-%d"
             ).date()
+            value = float(value_text)
         except (ValueError, TypeError):
             continue
 
@@ -87,8 +88,6 @@ def fetch_series(series_id, max_age_days):
             f"Stale or future data: {latest['date']}"
         )
 
-    change = latest["value"] - previous["value"]
-
     return {
         "status": "OK",
         "series_id": series_id,
@@ -96,7 +95,9 @@ def fetch_series(series_id, max_age_days):
         "latest_value": latest["value"],
         "previous_date": previous["date"],
         "previous_value": previous["value"],
-        "change": round(change, 6),
+        "change": round(
+            latest["value"] - previous["value"], 6
+        ),
         "age_days": age_days,
         "source": "FRED",
     }
@@ -134,10 +135,8 @@ def fetch_macro_data():
 if __name__ == "__main__":
     import json
 
-    report = fetch_macro_data()
-
     print(json.dumps(
-        report,
+        fetch_macro_data(),
         indent=2,
         ensure_ascii=False,
     ))
