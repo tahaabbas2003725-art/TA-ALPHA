@@ -14,6 +14,7 @@ from analysis.technical import (
 
 from analysis.fundamental_scoring import (
     score_fundamental_data,
+    _extract_bls_values,
 )
 
 from risk.risk_manager import (
@@ -42,12 +43,19 @@ def create_test_market_data(count=300):
     })
 
 
+def last_completed_month():
+    """Return the last completed calendar month."""
+
+    return (
+        datetime.now(timezone.utc).replace(day=1)
+        - timedelta(days=1)
+    )
+
+
 def create_test_bls_item(latest_value, previous_value, stale=False):
-    """Create BLS data matching the current production format."""
+    """Create BLS data matching the production format."""
 
-    now = datetime.now(timezone.utc)
-
-    latest_month = now.replace(day=1) - timedelta(days=1)
+    latest_month = last_completed_month()
     previous_month = latest_month.replace(day=1) - timedelta(days=1)
 
     if stale:
@@ -86,10 +94,7 @@ def create_test_fundamental_data():
             "change": 0.0,
         }
 
-    latest_month = (
-        datetime.now(timezone.utc).replace(day=1)
-        - timedelta(days=1)
-    )
+    latest_month = last_completed_month()
 
     economic_data = {
         "UNEMPLOYMENT": create_test_bls_item(4.2, 4.1),
@@ -106,8 +111,15 @@ def create_test_fundamental_data():
     }
 
     return (
-        {"status": "OK", "data": economic_data},
-        {"status": "OK", "data": macro_data},
+        {
+            "status": "OK",
+            "missing": [],
+            "data": economic_data,
+        },
+        {
+            "status": "OK",
+            "data": macro_data,
+        },
     )
 
 
@@ -330,7 +342,6 @@ class TestFundamentalScoring(unittest.TestCase):
         result = score_fundamental_data(economic, macro)
 
         self.assertEqual(result["decision"], "WAIT")
-
         self.assertEqual(
             result["trading_decision"],
             "NOT_AUTHORIZED",
@@ -352,6 +363,161 @@ class TestFundamentalScoring(unittest.TestCase):
             "USD_INDEX: missing, stale, or invalid data.",
             result["warnings"],
         )
+
+    # Additional data-validation tests.
+
+    def test_future_bls_date_is_rejected(self):
+        future_month = (
+            datetime.now(timezone.utc).replace(day=1)
+            + timedelta(days=32)
+        ).replace(day=1).strftime("%Y-%m")
+
+        item = {
+            "latest": {
+                "date": future_month,
+                "value": 4.2,
+            },
+            "previous": {
+                "date": "2026-01",
+                "value": 4.1,
+            },
+        }
+
+        self.assertIsNone(_extract_bls_values(item))
+
+    def test_invalid_bls_date_is_rejected(self):
+        item = {
+            "latest": {
+                "date": "2026-13",
+                "value": 4.2,
+            },
+            "previous": {
+                "date": "2026-01",
+                "value": 4.1,
+            },
+        }
+
+        self.assertIsNone(_extract_bls_values(item))
+
+    def test_same_bls_observation_month_is_rejected(self):
+        item = {
+            "latest": {
+                "date": "2026-05",
+                "value": 4.2,
+            },
+            "previous": {
+                "date": "2026-05",
+                "value": 4.1,
+            },
+        }
+
+        self.assertIsNone(_extract_bls_values(item))
+
+    def test_nan_bls_value_is_rejected(self):
+        item = create_test_bls_item(float("nan"), 4.1)
+
+        self.assertIsNone(_extract_bls_values(item))
+
+    def test_out_of_order_observations_are_rejected(self):
+        item = {
+            "observations": [
+                {
+                    "date": "2026-05",
+                    "value": 4.1,
+                },
+                {
+                    "date": "2026-04",
+                    "value": 4.2,
+                },
+            ]
+        }
+
+        self.assertIsNone(_extract_bls_values(item))
+
+    def test_future_observation_is_rejected(self):
+        future_month = (
+            datetime.now(timezone.utc).replace(day=1)
+            + timedelta(days=32)
+        ).replace(day=1).strftime("%Y-%m")
+
+        item = {
+            "observations": [
+                {
+                    "date": "2026-01",
+                    "value": 4.1,
+                },
+                {
+                    "date": future_month,
+                    "value": 4.2,
+                },
+            ]
+        }
+
+        self.assertIsNone(_extract_bls_values(item))
+
+    def test_bls_error_report_is_rejected(self):
+        economic, macro = create_test_fundamental_data()
+
+        economic["status"] = "ERROR"
+
+        result = score_fundamental_data(economic, macro)
+
+        self.assertNotIn("UNEMPLOYMENT", result["factors"])
+        self.assertNotIn("NONFARM_PAYROLLS", result["factors"])
+        self.assertNotIn("CPI", result["factors"])
+        self.assertEqual(result["status"], "PARTIAL")
+
+    def test_incomplete_bls_report_is_rejected(self):
+        economic, macro = create_test_fundamental_data()
+
+        economic["missing"] = ["CPI"]
+
+        result = score_fundamental_data(economic, macro)
+
+        self.assertNotIn("UNEMPLOYMENT", result["factors"])
+        self.assertNotIn("NONFARM_PAYROLLS", result["factors"])
+        self.assertNotIn("CPI", result["factors"])
+
+    def test_nan_cpi_value_is_rejected(self):
+        economic, macro = create_test_fundamental_data()
+
+        economic["data"]["CPI"]["latest"]["value"] = float("nan")
+
+        result = score_fundamental_data(economic, macro)
+
+        self.assertNotIn("CPI", result["factors"])
+
+    def test_future_cpi_date_is_rejected(self):
+        economic, macro = create_test_fundamental_data()
+
+        future_month = (
+            datetime.now(timezone.utc).replace(day=1)
+            + timedelta(days=32)
+        ).replace(day=1).strftime("%Y-%m")
+
+        economic["data"]["CPI"]["latest"]["date"] = future_month
+
+        result = score_fundamental_data(economic, macro)
+
+        self.assertNotIn("CPI", result["factors"])
+
+    def test_nan_macro_change_is_rejected(self):
+        economic, macro = create_test_fundamental_data()
+
+        macro["data"]["USD_INDEX"]["change"] = float("nan")
+
+        result = score_fundamental_data(economic, macro)
+
+        self.assertNotIn("USD_INDEX", result["factors"])
+
+    def test_negative_macro_age_is_rejected(self):
+        economic, macro = create_test_fundamental_data()
+
+        macro["data"]["USD_INDEX"]["age_days"] = -1
+
+        result = score_fundamental_data(economic, macro)
+
+        self.assertNotIn("USD_INDEX", result["factors"])
 
 
 if __name__ == "__main__":
