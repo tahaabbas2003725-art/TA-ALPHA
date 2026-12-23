@@ -1,3 +1,4 @@
+from analysis.fundamental_scoring import score_fundamental_data
 
 """Unit tests for T.A ALPHA - GOLD AI."""
 
@@ -161,6 +162,178 @@ class TestTradeReport(unittest.TestCase):
 
         self.assertFalse(report["automatic_trading"])
         self.assertFalse(report["orders_sent"])
+
+
+from datetime import datetime, timezone, timedelta
+
+
+def create_test_bls_item(latest_value, previous_value, stale=False):
+    """Create BLS data matching the current production format."""
+
+    now = datetime.now(timezone.utc)
+
+    if stale:
+        latest_date = "2020-02"
+        previous_date = "2020-01"
+    else:
+        latest_date = now.strftime("%Y-%m")
+        previous_date = (
+            now.replace(day=1) - timedelta(days=1)
+        ).strftime("%Y-%m")
+
+    return {
+        "latest": {
+            "date": latest_date,
+            "value": latest_value,
+        },
+        "previous": {
+            "date": previous_date,
+            "value": previous_value,
+        },
+    }
+
+
+def create_test_fundamental_data():
+    """Create valid macro and BLS test reports."""
+
+    macro_data = {}
+
+    for name in [
+        "USD_INDEX",
+        "TREASURY_2Y",
+        "TREASURY_10Y",
+        "FED_FUNDS",
+    ]:
+        macro_data[name] = {
+            "status": "OK",
+            "age_days": 1,
+            "change": 0.0,
+        }
+
+    economic_data = {
+        "UNEMPLOYMENT": create_test_bls_item(4.2, 4.1),
+        "NONFARM_PAYROLLS": create_test_bls_item(159000, 159010),
+        "CPI": {
+            "latest": {
+                "date": datetime.now(timezone.utc).strftime("%Y-%m"),
+                "value": 300.0,
+            }
+        },
+    }
+
+    return (
+        {"status": "OK", "data": economic_data},
+        {"status": "OK", "data": macro_data},
+    )
+
+
+class TestFundamentalScoring(unittest.TestCase):
+
+    def test_all_seven_factors_are_detected(self):
+        economic, macro = create_test_fundamental_data()
+
+        result = score_fundamental_data(economic, macro)
+
+        self.assertEqual(result["factor_count"], 7)
+        self.assertEqual(result["available_weight"], 0.85)
+        self.assertEqual(result["status"], "OK")
+
+    def test_unemployment_increase_is_bullish(self):
+        economic, macro = create_test_fundamental_data()
+
+        result = score_fundamental_data(economic, macro)
+
+        self.assertEqual(
+            result["factors"]["UNEMPLOYMENT"]["direction"],
+            "BULLISH",
+        )
+
+    def test_payroll_decrease_is_bullish(self):
+        economic, macro = create_test_fundamental_data()
+
+        result = score_fundamental_data(economic, macro)
+
+        self.assertEqual(
+            result["factors"]["NONFARM_PAYROLLS"]["direction"],
+            "BULLISH",
+        )
+
+    def test_stale_macro_data_is_rejected(self):
+        economic, macro = create_test_fundamental_data()
+
+        macro["data"]["USD_INDEX"]["age_days"] = 30
+
+        result = score_fundamental_data(economic, macro)
+
+        self.assertNotIn("USD_INDEX", result["factors"])
+        self.assertEqual(result["status"], "PARTIAL")
+
+    def test_stale_bls_data_is_rejected(self):
+        economic, macro = create_test_fundamental_data()
+
+        economic["data"]["UNEMPLOYMENT"] = (
+            create_test_bls_item(4.2, 4.1, stale=True)
+        )
+
+        result = score_fundamental_data(economic, macro)
+
+        self.assertNotIn("UNEMPLOYMENT", result["factors"])
+
+    def test_invalid_macro_status_is_rejected(self):
+        economic, macro = create_test_fundamental_data()
+
+        macro["data"]["USD_INDEX"]["status"] = "ERROR"
+
+        result = score_fundamental_data(economic, macro)
+
+        self.assertNotIn("USD_INDEX", result["factors"])
+
+    def test_unchanged_fed_funds_is_neutral(self):
+        economic, macro = create_test_fundamental_data()
+
+        result = score_fundamental_data(economic, macro)
+
+        self.assertEqual(
+            result["factors"]["FED_FUNDS"]["direction"],
+            "NEUTRAL",
+        )
+
+    def test_cpi_unknown_is_not_counted_in_score_weight(self):
+        economic, macro = create_test_fundamental_data()
+
+        result = score_fundamental_data(economic, macro)
+
+        self.assertEqual(
+            result["factors"]["CPI"]["direction"],
+            "UNKNOWN",
+        )
+        self.assertEqual(result["available_weight"], 0.85)
+
+    def test_fundamental_engine_never_authorizes_trading(self):
+        economic, macro = create_test_fundamental_data()
+
+        result = score_fundamental_data(economic, macro)
+
+        self.assertEqual(result["decision"], "WAIT")
+        self.assertEqual(
+            result["trading_decision"],
+            "NOT_AUTHORIZED",
+        )
+        self.assertFalse(result["automatic_trading"])
+        self.assertFalse(result["orders_sent"])
+
+    def test_missing_data_produces_partial_status(self):
+        economic, macro = create_test_fundamental_data()
+
+        del macro["data"]["USD_INDEX"]
+
+        result = score_fundamental_data(economic, macro)
+
+        self.assertEqual(result["status"], "PARTIAL")
+        self.assertIn(
+            "USD_INDEX: missing, stale, or invalid data.",
+            result["warnings"],
+        )
 
 
 if __name__ == "__main__":
