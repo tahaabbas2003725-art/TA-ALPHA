@@ -265,20 +265,30 @@ class TestFundamentalData(unittest.TestCase):
         data["CPI"] = [
             make_observation(2025, 11, 320),
             make_observation(2025, 12, 321),
-            make_observation(2026, 11, 336),
+        ] + [
+            make_observation(2026, month, 322 + month)
+            for month in range(1, 12)
         ]
 
         result = self.run_with_data(data)
         cpi = result["data"]["CPI"]
 
+        self.assertEqual(
+            cpi["latest"]["date"], "2026-11"
+        )
+
+        self.assertEqual(
+            cpi["previous"]["date"], "2026-10"
+        )
+
         self.assertAlmostEqual(
             cpi["monthly_change_percent"],
-            round((336 / 321 - 1) * 100, 3),
+            round((333 / 332 - 1) * 100, 3),
         )
 
         self.assertAlmostEqual(
             cpi["yearly_change_percent"],
-            5.0,
+            round((333 / 320 - 1) * 100, 3),
         )
 
     def test_unemployment_calculation(self):
