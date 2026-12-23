@@ -1,12 +1,12 @@
 
 """Economic calendar and event risk engine for T.A ALPHA - GOLD AI.
 
-This module evaluates scheduled economic events and produces risk warnings.
+Evaluates scheduled economic events and validates external calendar reports.
 It does not execute trades or retrieve external data.
 """
 
+import math
 from datetime import datetime, timezone
-from typing import Optional
 
 
 SUPPORTED_EVENTS = {
@@ -39,6 +39,8 @@ RISK_LEVELS = {
     "CRITICAL": 3,
 }
 
+DEFAULT_MAX_DATA_AGE_HOURS = 48
+
 
 def _parse_datetime(value):
     """Parse an ISO datetime and require an explicit timezone."""
@@ -58,11 +60,56 @@ def _parse_datetime(value):
     if result.tzinfo is None or result.utcoffset() is None:
         return None
 
-    return result.astimezone(timezone.utc)
+    try:
+        return result.astimezone(timezone.utc)
+    except (ValueError, OverflowError):
+        return None
+
+
+def _is_valid_number(value):
+    """Return True for finite numeric values, excluding booleans."""
+
+    return (
+        not isinstance(value, bool)
+        and isinstance(value, (int, float))
+        and math.isfinite(value)
+    )
+
+
+def _fomc_subtype(event):
+    """Identify FOMC minutes versus policy announcements."""
+
+    title = event.get("source_title")
+
+    if not isinstance(title, str):
+        title = event.get("event_title")
+
+    if not isinstance(title, str):
+        title = ""
+
+    normalized = title.lower()
+
+    if "minutes" in normalized:
+        return "MINUTES"
+
+    policy_terms = (
+        "rate decision",
+        "interest rate",
+        "policy statement",
+        "monetary policy",
+        "federal funds rate",
+        "fomc statement",
+    )
+
+    if any(term in normalized for term in policy_terms):
+        return "POLICY_DECISION"
+
+    # Unknown FOMC events remain critical as a safety measure.
+    return "OTHER"
 
 
 def _validate_event(event):
-    """Validate one economic calendar event."""
+    """Validate and normalize one economic calendar event."""
 
     if not isinstance(event, dict):
         return None
@@ -82,19 +129,31 @@ def _validate_event(event):
     previous = event.get("previous")
 
     for value in (actual, forecast, previous):
-        if value is not None:
-            if isinstance(value, bool):
-                return None
-            if not isinstance(value, (int, float)):
-                return None
+        if value is not None and not _is_valid_number(value):
+            return None
 
     details = SUPPORTED_EVENTS[event_type]
 
+    subtype = None
+    impact = details["impact"]
+
+    if event_type == "FOMC":
+        subtype = _fomc_subtype(event)
+
+        if subtype == "MINUTES":
+            impact = "HIGH"
+
+    source_title = event.get("source_title")
+
+    if not isinstance(source_title, str):
+        source_title = details["name"]
+
     return {
         "type": event_type,
-        "name": details["name"],
+        "subtype": subtype,
+        "name": source_title,
         "currency": details["currency"],
-        "impact": details["impact"],
+        "impact": impact,
         "datetime": event_time,
         "actual": actual,
         "forecast": forecast,
@@ -105,7 +164,9 @@ def _validate_event(event):
 def _event_risk(event, now, before_minutes, after_minutes):
     """Determine event risk based on its scheduled time."""
 
-    minutes = (event["datetime"] - now).total_seconds() / 60
+    minutes = (
+        event["datetime"] - now
+    ).total_seconds() / 60
 
     if minutes > before_minutes:
         return "LOW", "Event is not close yet."
@@ -114,9 +175,40 @@ def _event_risk(event, now, before_minutes, after_minutes):
         return event["impact"], "Economic event is approaching."
 
     if minutes >= -after_minutes:
-        return "CRITICAL", "Event has occurred; market reaction period."
+        if (
+            event["type"] == "FOMC"
+            and event["subtype"] == "MINUTES"
+        ):
+            return (
+                "HIGH",
+                "FOMC minutes released; market reaction period.",
+            )
+
+        return (
+            "CRITICAL",
+            "Event has occurred; market reaction period.",
+        )
 
     return "LOW", "Event reaction window has ended."
+
+
+def _fail_safe_report(now, reason, status="ERROR"):
+    """Return a WAIT report whenever calendar data cannot be trusted."""
+
+    return {
+        "status": status,
+        "timestamp": now.isoformat(),
+        "market": "XAUUSD",
+        "event_count": 0,
+        "highest_risk": "UNKNOWN",
+        "decision": "WAIT",
+        "trading_decision": "NOT_AUTHORIZED",
+        "automatic_trading": False,
+        "orders_sent": False,
+        "calendar_data_valid": False,
+        "warnings": [reason, "Calendar unavailable or untrusted; WAIT enforced."],
+        "events": [],
+    }
 
 
 def analyze_calendar(
@@ -125,10 +217,7 @@ def analyze_calendar(
     before_minutes=60,
     after_minutes=30,
 ):
-    """Analyze economic events and return a risk report.
-
-    All datetimes must include a timezone.
-    """
+    """Analyze a list of already retrieved economic events."""
 
     if not isinstance(events, (list, tuple)):
         raise ValueError("events must be a list or tuple")
@@ -138,14 +227,18 @@ def analyze_calendar(
         or not isinstance(before_minutes, int)
         or before_minutes < 0
     ):
-        raise ValueError("before_minutes must be a non-negative integer")
+        raise ValueError(
+            "before_minutes must be a non-negative integer"
+        )
 
     if (
         isinstance(after_minutes, bool)
         or not isinstance(after_minutes, int)
         or after_minutes < 0
     ):
-        raise ValueError("after_minutes must be a non-negative integer")
+        raise ValueError(
+            "after_minutes must be a non-negative integer"
+        )
 
     current_time = (
         datetime.now(timezone.utc)
@@ -154,7 +247,9 @@ def analyze_calendar(
     )
 
     if current_time is None:
-        raise ValueError("now must be a timezone-aware datetime")
+        raise ValueError(
+            "now must be a timezone-aware datetime"
+        )
 
     report_events = []
     warnings = []
@@ -182,6 +277,7 @@ def analyze_calendar(
 
         item = {
             "type": event["type"],
+            "subtype": event["subtype"],
             "name": event["name"],
             "currency": event["currency"],
             "datetime": event["datetime"].isoformat(),
@@ -224,33 +320,136 @@ def analyze_calendar(
         "trading_decision": "NOT_AUTHORIZED",
         "automatic_trading": False,
         "orders_sent": False,
+        "calendar_data_valid": True,
         "warnings": warnings,
         "events": report_events,
     }
 
 
+def analyze_calendar_report(
+    calendar_report,
+    now=None,
+    before_minutes=60,
+    after_minutes=30,
+    max_data_age_hours=DEFAULT_MAX_DATA_AGE_HOURS,
+):
+    """Validate a provider report before analyzing its events.
+
+    Invalid, failed, empty, future-dated, or stale reports always
+    produce WAIT. The source update timestamp is checked in UTC.
+    """
+
+    current_time = (
+        datetime.now(timezone.utc)
+        if now is None
+        else _parse_datetime(now)
+    )
+
+    if current_time is None:
+        raise ValueError(
+            "now must be a timezone-aware datetime"
+        )
+
+    if (
+        isinstance(max_data_age_hours, bool)
+        or not isinstance(max_data_age_hours, (int, float))
+        or not math.isfinite(max_data_age_hours)
+        or max_data_age_hours <= 0
+    ):
+        raise ValueError(
+            "max_data_age_hours must be a positive finite number"
+        )
+
+    if not isinstance(calendar_report, dict):
+        return _fail_safe_report(
+            current_time,
+            "Calendar report is missing or invalid.",
+        )
+
+    if calendar_report.get("status") != "OK":
+        return _fail_safe_report(
+            current_time,
+            "Calendar provider returned an error.",
+        )
+
+    events = calendar_report.get("events")
+
+    if not isinstance(events, list) or not events:
+        return _fail_safe_report(
+            current_time,
+            "Calendar contains no supported events.",
+        )
+
+    updated_at = _parse_datetime(
+        calendar_report.get("updated_at")
+    )
+
+    if updated_at is None:
+        return _fail_safe_report(
+            current_time,
+            "Calendar update timestamp is missing or invalid.",
+        )
+
+    age_seconds = (
+        current_time - updated_at
+    ).total_seconds()
+
+    if age_seconds < 0:
+        return _fail_safe_report(
+            current_time,
+            "Calendar update timestamp is in the future.",
+        )
+
+    max_age_seconds = max_data_age_hours * 3600
+
+    if age_seconds > max_age_seconds:
+        return _fail_safe_report(
+            current_time,
+            "Calendar data is stale; safe analysis is blocked.",
+            status="STALE",
+        )
+
+    report = analyze_calendar(
+        events,
+        now=current_time,
+        before_minutes=before_minutes,
+        after_minutes=after_minutes,
+    )
+
+    report["calendar_data_valid"] = True
+    report["calendar_source"] = calendar_report.get("source")
+    report["calendar_updated_at"] = updated_at.isoformat()
+    report["calendar_age_hours"] = round(
+        age_seconds / 3600,
+        2,
+    )
+
+    return report
+
+
 def compare_event_data(actual, forecast, previous):
     """Compare actual, forecast and previous values.
 
-    This function reports the numerical surprise only.
-    It does not automatically determine a BUY or SELL signal.
+    This function reports numerical surprise only.
+    It does not determine a BUY or SELL signal.
     """
 
     values = (actual, forecast, previous)
 
     for value in values:
-        if value is not None:
-            if isinstance(value, bool):
-                raise ValueError("Values must be numeric or None")
-            if not isinstance(value, (int, float)):
-                raise ValueError("Values must be numeric or None")
+        if value is not None and not _is_valid_number(value):
+            raise ValueError(
+                "Values must be finite numeric values or None"
+            )
 
     if actual is None or forecast is None:
         return {
             "status": "UNKNOWN",
             "surprise": None,
             "previous_change": None,
-            "interpretation": "Actual or forecast data unavailable.",
+            "interpretation": (
+                "Actual or forecast data unavailable."
+            ),
         }
 
     return {
