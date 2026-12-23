@@ -53,11 +53,19 @@ def _valid_observation(item, current_year, current_month):
     ):
         return None
 
+    footnotes = item.get("footnotes", [])
+    notes = [
+        note.get("text", "")
+        for note in footnotes
+        if isinstance(note, dict) and note.get("text")
+    ]
+
     return {
         "year": year,
         "month": month,
         "date": f"{year:04d}-{month:02d}",
         "value": value,
+        "notes": notes,
     }
 
 
@@ -129,17 +137,36 @@ def fetch_bls_data():
 
             observations = []
             seen_months = set()
-            invalid_observations = False
+            invalid_months = []
 
             for item in series.get("data", []):
                 period = str(item.get("period", ""))
 
-                # Ignore annual averages (M13) and non-monthly periods.
+                # Ignore annual averages and non-monthly periods.
                 if not (
                     period.startswith("M")
                     and period[1:].isdigit()
                     and 1 <= int(period[1:]) <= 12
                 ):
+                    continue
+
+                year_text = item.get("year")
+
+                try:
+                    year = int(year_text)
+                    month = int(period[1:])
+                except (ValueError, TypeError):
+                    invalid_months.append(
+                        f"{year_text}-{period}"
+                    )
+                    continue
+
+                date = f"{year:04d}-{month:02d}"
+
+                # Ignore unavailable historical observations.
+                try:
+                    float(item.get("value"))
+                except (ValueError, TypeError):
                     continue
 
                 observation = _valid_observation(
@@ -149,13 +176,11 @@ def fetch_bls_data():
                 )
 
                 if observation is None:
-                    invalid_observations = True
+                    invalid_months.append(date)
                     continue
 
-                date = observation["date"]
-
                 if date in seen_months:
-                    invalid_observations = True
+                    invalid_months.append(date)
                     continue
 
                 seen_months.add(date)
@@ -191,15 +216,13 @@ def fetch_bls_data():
             if not consecutive:
                 continue
 
-            if invalid_observations:
-                continue
-
             output[name] = {
                 "series_id": series_id,
                 "observations": observations,
                 "latest": latest,
                 "previous": previous,
                 "age_months": latest_age,
+                "invalid_months": invalid_months,
             }
 
         missing = [
@@ -294,6 +317,7 @@ if __name__ == "__main__":
             print("PREVIOUS:", item["previous"])
             print("AGE MONTHS:", item["age_months"])
             print("HISTORY COUNT:", len(item["observations"]))
+            print("INVALID MONTHS:", item["invalid_months"])
 
             if name == "CPI":
                 print(
