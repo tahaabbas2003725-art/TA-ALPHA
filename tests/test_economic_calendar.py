@@ -1,0 +1,159 @@
+
+"""Tests for T.A ALPHA economic calendar."""
+
+import unittest
+from datetime import datetime, timezone, timedelta
+
+from analysis.economic_calendar import (
+    analyze_calendar,
+    compare_event_data,
+)
+
+class TestEconomicCalendar(unittest.TestCase):
+
+    def setUp(self):
+        self.now = datetime(2026, 12, 24, 12, 0, tzinfo=timezone.utc)
+
+    def make_event(self, event_type="CPI", minutes=20):
+        return {
+            "type": event_type,
+            "datetime": (
+                self.now + timedelta(minutes=minutes)
+            ).isoformat(),
+        }
+
+    def test_fomc_approaching_is_critical(self):
+        report = analyze_calendar(
+            [self.make_event("FOMC", 20)],
+            now=self.now,
+        )
+
+        self.assertEqual(report["highest_risk"], "CRITICAL")
+        self.assertEqual(report["decision"], "WAIT")
+
+    def test_cpi_approaching_is_high(self):
+        report = analyze_calendar(
+            [self.make_event("CPI", 20)],
+            now=self.now,
+        )
+
+        self.assertEqual(report["highest_risk"], "HIGH")
+        self.assertEqual(report["decision"], "WAIT")
+
+    def test_event_after_release_is_critical(self):
+        report = analyze_calendar(
+            [self.make_event("CPI", -10)],
+            now=self.now,
+        )
+
+        self.assertEqual(report["highest_risk"], "CRITICAL")
+        self.assertEqual(report["decision"], "WAIT")
+
+    def test_event_after_protection_window_is_low(self):
+        report = analyze_calendar(
+            [self.make_event("CPI", -40)],
+            now=self.now,
+        )
+
+        self.assertEqual(report["highest_risk"], "LOW")
+        self.assertEqual(report["decision"], "CONTINUE_ANALYSIS")
+
+    def test_event_outside_warning_window_is_low(self):
+        report = analyze_calendar(
+            [self.make_event("NFP", 120)],
+            now=self.now,
+        )
+
+        self.assertEqual(report["highest_risk"], "LOW")
+
+    def test_all_supported_events_are_accepted(self):
+        events = [
+            self.make_event("CPI", 120),
+            self.make_event("PCE", 120),
+            self.make_event("NFP", 120),
+            self.make_event("FOMC", 120),
+        ]
+
+        report = analyze_calendar(events, now=self.now)
+
+        self.assertEqual(report["event_count"], 4)
+        self.assertEqual(report["status"], "OK")
+
+    def test_unknown_event_is_ignored(self):
+        event = {
+            "type": "UNKNOWN",
+            "datetime": self.now.isoformat(),
+        }
+
+        report = analyze_calendar([event], now=self.now)
+
+        self.assertEqual(report["event_count"], 0)
+        self.assertTrue(report["warnings"])
+
+    def test_invalid_datetime_is_ignored(self):
+        event = {
+            "type": "CPI",
+            "datetime": "invalid-date",
+        }
+
+        report = analyze_calendar([event], now=self.now)
+
+        self.assertEqual(report["event_count"], 0)
+        self.assertTrue(report["warnings"])
+
+    def test_timezone_is_required(self):
+        event = {
+            "type": "CPI",
+            "datetime": "2026-12-24T12:20:00",
+        }
+
+        report = analyze_calendar([event], now=self.now)
+
+        self.assertEqual(report["event_count"], 0)
+
+    def test_automatic_trading_is_disabled(self):
+        report = analyze_calendar(
+            [self.make_event("FOMC", 20)],
+            now=self.now,
+        )
+
+        self.assertFalse(report["automatic_trading"])
+        self.assertFalse(report["orders_sent"])
+        self.assertEqual(
+            report["trading_decision"],
+            "NOT_AUTHORIZED",
+        )
+
+    def test_compare_event_data(self):
+        result = compare_event_data(3.2, 3.0, 3.1)
+
+        self.assertEqual(result["status"], "OK")
+        self.assertAlmostEqual(result["surprise"], 0.2)
+        self.assertAlmostEqual(result["previous_change"], 0.1)
+
+    def test_missing_actual_returns_unknown(self):
+        result = compare_event_data(None, 3.0, 3.1)
+
+        self.assertEqual(result["status"], "UNKNOWN")
+        self.assertIsNone(result["surprise"])
+
+    def test_missing_previous_is_supported(self):
+        result = compare_event_data(3.2, 3.0, None)
+
+        self.assertEqual(result["status"], "OK")
+        self.assertIsNone(result["previous_change"])
+
+    def test_boolean_values_are_rejected(self):
+        with self.assertRaises(ValueError):
+            compare_event_data(True, 3.0, 3.1)
+
+    def test_negative_warning_window_is_rejected(self):
+        with self.assertRaises(ValueError):
+            analyze_calendar(
+                [],
+                now=self.now,
+                before_minutes=-10,
+            )
+
+if __name__ == "__main__":
+    unittest.main()
