@@ -1,97 +1,43 @@
 
-"""Official economic calendar data provider for T.A ALPHA.
+"""Economic calendar data provider for T.A ALPHA - GOLD AI.
 
-Initial provider: US Bureau of Labor Statistics (BLS) ICS calendar.
-Supported events: CPI and Employment Situation (NFP).
+Provider: XOOMAR public economic calendar API.
+No API key or third-party Python packages required.
 
-Uses Python standard library only.
+Supported events:
+- CPI
+- NFP
+- PCE
+- FOMC (including minutes and policy announcements)
 """
 
-import re
-import urllib.request
-from datetime import datetime, timezone, timedelta
-from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+import json
+import math
+import subprocess
+from datetime import datetime, timezone
 
 
-BLS_CALENDAR_URL = (
-    "https://www.bls.gov/schedule/news_release/bls.ics"
+CALENDAR_URL = (
+    "https://xoomar.com/api/markets/calendar"
 )
 
-EASTERN_TIME = "America/New_York"
-MAX_RESPONSE_SIZE = 5 * 1024 * 1024
 REQUEST_TIMEOUT = 30
+MAX_RESPONSE_SIZE = 2 * 1024 * 1024
 
 
-def _unfold_ics_lines(content):
-    """Join folded ICS lines according to the ICS format."""
+def _parse_timestamp(value):
+    """Parse an ISO timestamp and normalize it to UTC."""
 
-    lines = content.replace("\r\n", "\n").replace("\r", "\n").split("\n")
-    unfolded = []
-
-    for line in lines:
-        if line.startswith((" ", "\t")) and unfolded:
-            unfolded[-1] += line[1:]
-        else:
-            unfolded.append(line)
-
-    return unfolded
-
-
-def _unescape_ics(value):
-    """Decode common ICS escaped characters."""
-
-    return (
-        value.replace("\\n", " ")
-        .replace("\\N", " ")
-        .replace("\\,", ",")
-        .replace("\\;", ";")
-        .replace("\\\\", "\\")
-    )
-
-
-def _parse_ics_datetime(property_line):
-    """Parse DTSTART, including UTC and TZID timestamps."""
-
-    if ":" not in property_line:
-        return None
-
-    metadata, value = property_line.split(":", 1)
-
-    if not metadata.startswith("DTSTART"):
-        return None
-
-    # All-day events do not have a precise release time.
-    if "VALUE=DATE" in metadata or re.fullmatch(r"\d{8}", value):
+    if not isinstance(value, str) or not value.strip():
         return None
 
     try:
-        if value.endswith("Z"):
-            result = datetime.strptime(
-                value, "%Y%m%dT%H%M%SZ"
-            ).replace(tzinfo=timezone.utc)
+        result = datetime.fromisoformat(
+            value.replace("Z", "+00:00")
+        )
 
-        else:
-            result = datetime.strptime(
-                value, "%Y%m%dT%H%M%S"
-            )
-
-            timezone_match = re.search(
-                r"(?:^|;)TZID=([^;:]+)",
-                metadata,
-            )
-
-            if timezone_match:
-                timezone_name = timezone_match.group(1).strip('"')
-            else:
-                # BLS publishes its calendar in Eastern Time.
-                timezone_name = EASTERN_TIME
-
-            try:
-                event_timezone = ZoneInfo(timezone_name)
-            except ZoneInfoNotFoundError:
-                return None
-
-            result = result.replace(tzinfo=event_timezone)
+        if result.tzinfo is None or result.utcoffset() is None:
+            return None
 
         return result.astimezone(timezone.utc)
 
@@ -99,162 +45,206 @@ def _parse_ics_datetime(property_line):
         return None
 
 
-def _classify_bls_event(summary):
-    """Identify supported BLS releases."""
+def _parse_number(value):
+    """Convert a valid numeric value to float."""
 
-    normalized = summary.lower()
+    if value is None or isinstance(value, bool):
+        return None
 
-    if "consumer price index" in normalized:
-        return "CPI"
+    try:
+        result = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
 
-    if "employment situation" in normalized:
-        return "NFP"
-
-    return None
-
-
-def parse_bls_ics(content, now=None):
-    """Parse BLS ICS content into normalized economic events."""
-
-    if not isinstance(content, str) or not content.strip():
-        raise ValueError("ICS content is empty or invalid.")
-
-    current_time = (
-        datetime.now(timezone.utc)
-        if now is None
-        else now
-    )
-
-    if (
-        current_time.tzinfo is None
-        or current_time.utcoffset() is None
-    ):
-        raise ValueError("now must include a timezone.")
-
-    current_time = current_time.astimezone(timezone.utc)
-
-    lines = _unfold_ics_lines(content)
-
-    events = []
-    current_event = None
-
-    for line in lines:
-        if line == "BEGIN:VEVENT":
-            current_event = {}
-
-        elif line == "END:VEVENT":
-            if current_event is None:
-                continue
-
-            summary = current_event.get("SUMMARY", "")
-            event_type = _classify_bls_event(summary)
-            event_time = current_event.get("DTSTART")
-
-            if event_type and event_time:
-                events.append({
-                    "type": event_type,
-                    "datetime": event_time.isoformat(),
-                    "actual": None,
-                    "forecast": None,
-                    "previous": None,
-                    "source": "BLS",
-                    "source_title": summary,
-                })
-
-            current_event = None
-
-        elif current_event is not None:
-            if line.startswith("DTSTART"):
-                event_time = _parse_ics_datetime(line)
-
-                if event_time is not None:
-                    current_event["DTSTART"] = event_time
-
-            elif line.startswith("SUMMARY:"):
-                current_event["SUMMARY"] = _unescape_ics(
-                    line.split(":", 1)[1]
-                )
-
-    # Remove duplicate events and sort by release time.
-    unique_events = {}
-
-    for event in events:
-        key = (event["type"], event["datetime"])
-        unique_events[key] = event
-
-    result = list(unique_events.values())
-
-    result.sort(key=lambda item: item["datetime"])
+    if not math.isfinite(result):
+        return None
 
     return result
 
 
-def fetch_bls_calendar(now=None):
-    """Download and parse the official BLS economic calendar."""
+def _classify_event(event_name):
+    """Map provider event names to supported event types."""
 
-    request = urllib.request.Request(
-        BLS_CALENDAR_URL,
-        headers={
-            "User-Agent": "TA-ALPHA-GOLD-AI/1.0",
-            "Accept": "text/calendar,text/plain,*/*",
-        },
+    if not isinstance(event_name, str):
+        return None
+
+    name = event_name.lower()
+
+    if "consumer price index" in name or name.startswith("cpi"):
+        return "CPI"
+
+    if "nonfarm payroll" in name or "employment situation" in name:
+        return "NFP"
+
+    if "personal income and outlays" in name or (
+        "pce" in name and "price" in name
+    ):
+        return "PCE"
+
+    if "fomc" in name:
+        return "FOMC"
+
+    return None
+
+
+def _download_calendar():
+    """Download the public calendar using curl.exe."""
+
+    command = [
+        "curl.exe",
+        "-L",
+        "--fail",
+        "--silent",
+        "--show-error",
+        "--max-time",
+        str(REQUEST_TIMEOUT),
+        "-H",
+        "Accept: application/json",
+        "-w",
+        "\n%{http_code}",
+        CALENDAR_URL,
+    ]
+
+    result = subprocess.run(
+        command,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=REQUEST_TIMEOUT + 5,
+        check=False,
     )
 
+    if result.returncode != 0:
+        raise RuntimeError(
+            result.stderr.strip()
+            or f"curl failed with code {result.returncode}"
+        )
+
+    output = result.stdout
+
+    if len(output.encode("utf-8")) > MAX_RESPONSE_SIZE:
+        raise ValueError("Calendar response exceeds size limit.")
+
+    body, separator, status_code = output.rpartition("\n")
+
+    if not separator or status_code.strip() != "200":
+        raise RuntimeError(
+            f"Unexpected HTTP status: {status_code.strip()}"
+        )
+
+    if not body.strip():
+        raise ValueError("Calendar response is empty.")
+
     try:
-        with urllib.request.urlopen(
-            request,
-            timeout=REQUEST_TIMEOUT,
-        ) as response:
+        return json.loads(body)
+    except json.JSONDecodeError as error:
+        raise ValueError(
+            f"Invalid calendar JSON: {error}"
+        ) from error
 
-            content_type = response.headers.get(
-                "Content-Type", ""
-            ).lower()
 
-            raw_content = response.read(
-                MAX_RESPONSE_SIZE + 1
-            )
+def normalize_calendar(payload):
+    """Validate and normalize provider data."""
 
-            if len(raw_content) > MAX_RESPONSE_SIZE:
-                raise ValueError("Calendar response exceeds size limit.")
+    if not isinstance(payload, dict):
+        raise ValueError("Calendar payload must be an object.")
 
-            if response.status != 200:
-                raise ValueError(
-                    f"Unexpected HTTP status: {response.status}"
-                )
+    raw_events = payload.get("data")
 
-            if not raw_content:
-                raise ValueError("Calendar response is empty.")
+    if not isinstance(raw_events, list):
+        raise ValueError("Calendar data list is missing.")
 
-            content = raw_content.decode(
-                "utf-8-sig"
-            )
+    updated_at = _parse_timestamp(
+        payload.get("updatedAt")
+    )
 
-            if "BEGIN:VCALENDAR" not in content:
-                raise ValueError(
-                    "Response is not a valid ICS calendar."
-                )
+    if updated_at is None:
+        raise ValueError("Calendar update timestamp is missing or invalid.")
 
-            events = parse_bls_ics(content, now=now)
+    now = datetime.now(timezone.utc)
 
-            return {
-                "status": "OK",
-                "source": "BLS",
-                "source_url": BLS_CALENDAR_URL,
-                "retrieved_at": datetime.now(
-                    timezone.utc
-                ).isoformat(),
-                "content_type": content_type,
-                "event_count": len(events),
-                "coverage": ["CPI", "NFP"],
-                "events": events,
-                "errors": [],
-            }
+    if updated_at > now:
+        raise ValueError("Calendar update timestamp is in the future.")
+
+    events = []
+    seen = set()
+
+    for item in raw_events:
+        if not isinstance(item, dict):
+            continue
+
+        event_name = item.get("eventName")
+        event_type = _classify_event(event_name)
+
+        if event_type is None:
+            continue
+
+        event_time = _parse_timestamp(
+            item.get("scheduledAt")
+        )
+
+        if event_time is None:
+            continue
+
+        event = {
+            "type": event_type,
+            "datetime": event_time.isoformat(),
+            "actual": _parse_number(item.get("actual")),
+            "forecast": _parse_number(item.get("forecast")),
+            "previous": _parse_number(item.get("previous")),
+            "source": "XOOMAR",
+            "source_name": item.get("source"),
+            "source_title": event_name,
+            "importance": item.get("importance"),
+            "period_label": item.get("periodLabel"),
+            "unit": item.get("unit"),
+            "source_url": item.get("canonicalUrl"),
+        }
+
+        key = (event_type, event["datetime"], event_name)
+
+        if key not in seen:
+            seen.add(key)
+            events.append(event)
+
+    if not events:
+        raise ValueError(
+            "No supported economic events were found."
+        )
+
+    events.sort(key=lambda item: item["datetime"])
+
+    coverage = sorted({
+        event["type"] for event in events
+    })
+
+    return {
+        "status": "OK",
+        "source": "XOOMAR",
+        "source_url": CALENDAR_URL,
+        "attribution": "Data: XOOMAR",
+        "updated_at": updated_at.isoformat(),
+        "retrieved_at": now.isoformat(),
+        "event_count": len(events),
+        "coverage": coverage,
+        "events": events,
+        "errors": [],
+    }
+
+
+def fetch_economic_calendar():
+    """Fetch and normalize the public economic calendar."""
+
+    try:
+        payload = _download_calendar()
+        return normalize_calendar(payload)
 
     except Exception as error:
         return {
             "status": "ERROR",
-            "source": "BLS",
-            "source_url": BLS_CALENDAR_URL,
+            "source": "XOOMAR",
+            "source_url": CALENDAR_URL,
             "retrieved_at": datetime.now(
                 timezone.utc
             ).isoformat(),
