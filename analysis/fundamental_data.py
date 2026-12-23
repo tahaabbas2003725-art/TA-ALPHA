@@ -28,17 +28,21 @@ def _valid_observation(item, current_year, current_month):
 
     try:
         year = int(item["year"])
-        month = int(str(item["period"])[1:])
+        period = str(item["period"])
         value = float(item["value"])
+
+        if not period.startswith("M"):
+            return None
+
+        if not period[1:].isdigit():
+            return None
+
+        month = int(period[1:])
+
     except (ValueError, TypeError, KeyError, IndexError):
         return None
 
-    period = str(item.get("period", ""))
-
-    if not period.startswith("M"):
-        return None
-
-    if not period[1:].isdigit() or not 1 <= month <= 12:
+    if not 1 <= month <= 12:
         return None
 
     if not math.isfinite(value):
@@ -128,6 +132,16 @@ def fetch_bls_data():
             invalid_observations = False
 
             for item in series.get("data", []):
+                period = str(item.get("period", ""))
+
+                # Ignore annual averages (M13) and non-monthly periods.
+                if not (
+                    period.startswith("M")
+                    and period[1:].isdigit()
+                    and 1 <= int(period[1:]) <= 12
+                ):
+                    continue
+
                 observation = _valid_observation(
                     item,
                     current_year,
@@ -160,10 +174,11 @@ def fetch_bls_data():
             previous = observations[-2]
 
             latest_age = _month_age(
-                latest, current_year, current_month
+                latest,
+                current_year,
+                current_month,
             )
 
-            # The two latest observations must be consecutive months.
             consecutive = (
                 _month_index(latest["year"], latest["month"])
                 - _month_index(previous["year"], previous["month"])
@@ -198,12 +213,16 @@ def fetch_bls_data():
             latest = cpi["latest"]
             previous = cpi["previous"]
 
-            cpi["monthly_change_percent"] = round(
-                (
-                    latest["value"] / previous["value"] - 1
-                ) * 100,
-                3,
-            ) if previous["value"] != 0 else None
+            cpi["monthly_change_percent"] = (
+                round(
+                    (
+                        latest["value"] / previous["value"] - 1
+                    ) * 100,
+                    3,
+                )
+                if previous["value"] != 0
+                else None
+            )
 
             year_ago = next(
                 (
