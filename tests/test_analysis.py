@@ -1,14 +1,19 @@
-from analysis.fundamental_scoring import score_fundamental_data
 
 """Unit tests for T.A ALPHA - GOLD AI."""
 
 import unittest
+from datetime import datetime, timezone, timedelta
+
 import numpy as np
 import pandas as pd
 
 from analysis.technical import (
     calculate_indicators,
     analyze_trend,
+)
+
+from analysis.fundamental_scoring import (
+    score_fundamental_data,
 )
 
 from risk.risk_manager import (
@@ -35,6 +40,75 @@ def create_test_market_data(count=300):
             freq="h",
         ),
     })
+
+
+def create_test_bls_item(latest_value, previous_value, stale=False):
+    """Create BLS data matching the current production format."""
+
+    now = datetime.now(timezone.utc)
+
+    latest_month = now.replace(day=1) - timedelta(days=1)
+    previous_month = latest_month.replace(day=1) - timedelta(days=1)
+
+    if stale:
+        latest_date = "2020-02"
+        previous_date = "2020-01"
+    else:
+        latest_date = latest_month.strftime("%Y-%m")
+        previous_date = previous_month.strftime("%Y-%m")
+
+    return {
+        "latest": {
+            "date": latest_date,
+            "value": latest_value,
+        },
+        "previous": {
+            "date": previous_date,
+            "value": previous_value,
+        },
+    }
+
+
+def create_test_fundamental_data():
+    """Create valid macro and BLS test reports."""
+
+    macro_data = {}
+
+    for name in [
+        "USD_INDEX",
+        "TREASURY_2Y",
+        "TREASURY_10Y",
+        "FED_FUNDS",
+    ]:
+        macro_data[name] = {
+            "status": "OK",
+            "age_days": 1,
+            "change": 0.0,
+        }
+
+    latest_month = (
+        datetime.now(timezone.utc).replace(day=1)
+        - timedelta(days=1)
+    )
+
+    economic_data = {
+        "UNEMPLOYMENT": create_test_bls_item(4.2, 4.1),
+        "NONFARM_PAYROLLS": create_test_bls_item(
+            159000,
+            159010,
+        ),
+        "CPI": {
+            "latest": {
+                "date": latest_month.strftime("%Y-%m"),
+                "value": 300.0,
+            }
+        },
+    }
+
+    return (
+        {"status": "OK", "data": economic_data},
+        {"status": "OK", "data": macro_data},
+    )
 
 
 class TestTechnicalAnalysis(unittest.TestCase):
@@ -164,69 +238,6 @@ class TestTradeReport(unittest.TestCase):
         self.assertFalse(report["orders_sent"])
 
 
-from datetime import datetime, timezone, timedelta
-
-
-def create_test_bls_item(latest_value, previous_value, stale=False):
-    """Create BLS data matching the current production format."""
-
-    now = datetime.now(timezone.utc)
-
-    if stale:
-        latest_date = "2020-02"
-        previous_date = "2020-01"
-    else:
-        latest_date = now.strftime("%Y-%m")
-        previous_date = (
-            now.replace(day=1) - timedelta(days=1)
-        ).strftime("%Y-%m")
-
-    return {
-        "latest": {
-            "date": latest_date,
-            "value": latest_value,
-        },
-        "previous": {
-            "date": previous_date,
-            "value": previous_value,
-        },
-    }
-
-
-def create_test_fundamental_data():
-    """Create valid macro and BLS test reports."""
-
-    macro_data = {}
-
-    for name in [
-        "USD_INDEX",
-        "TREASURY_2Y",
-        "TREASURY_10Y",
-        "FED_FUNDS",
-    ]:
-        macro_data[name] = {
-            "status": "OK",
-            "age_days": 1,
-            "change": 0.0,
-        }
-
-    economic_data = {
-        "UNEMPLOYMENT": create_test_bls_item(4.2, 4.1),
-        "NONFARM_PAYROLLS": create_test_bls_item(159000, 159010),
-        "CPI": {
-            "latest": {
-                "date": datetime.now(timezone.utc).strftime("%Y-%m"),
-                "value": 300.0,
-            }
-        },
-    }
-
-    return (
-        {"status": "OK", "data": economic_data},
-        {"status": "OK", "data": macro_data},
-    )
-
-
 class TestFundamentalScoring(unittest.TestCase):
 
     def test_all_seven_factors_are_detected(self):
@@ -277,7 +288,10 @@ class TestFundamentalScoring(unittest.TestCase):
 
         result = score_fundamental_data(economic, macro)
 
-        self.assertNotIn("UNEMPLOYMENT", result["factors"])
+        self.assertNotIn(
+            "UNEMPLOYMENT",
+            result["factors"],
+        )
 
     def test_invalid_macro_status_is_rejected(self):
         economic, macro = create_test_fundamental_data()
@@ -307,6 +321,7 @@ class TestFundamentalScoring(unittest.TestCase):
             result["factors"]["CPI"]["direction"],
             "UNKNOWN",
         )
+
         self.assertEqual(result["available_weight"], 0.85)
 
     def test_fundamental_engine_never_authorizes_trading(self):
@@ -315,10 +330,12 @@ class TestFundamentalScoring(unittest.TestCase):
         result = score_fundamental_data(economic, macro)
 
         self.assertEqual(result["decision"], "WAIT")
+
         self.assertEqual(
             result["trading_decision"],
             "NOT_AUTHORIZED",
         )
+
         self.assertFalse(result["automatic_trading"])
         self.assertFalse(result["orders_sent"])
 
@@ -330,6 +347,7 @@ class TestFundamentalScoring(unittest.TestCase):
         result = score_fundamental_data(economic, macro)
 
         self.assertEqual(result["status"], "PARTIAL")
+
         self.assertIn(
             "USD_INDEX: missing, stale, or invalid data.",
             result["warnings"],
