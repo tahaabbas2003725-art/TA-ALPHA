@@ -2,6 +2,7 @@
 """Historical US economic data for T.A ALPHA - GOLD AI."""
 
 import json
+import math
 import urllib.request
 from datetime import datetime, timezone
 
@@ -14,11 +15,64 @@ BLS_SERIES = {
     "NONFARM_PAYROLLS": "CES0000000001",
 }
 
+MAX_DATA_AGE_MONTHS = 2
+HISTORY_MONTHS = 13
+
+
+def _month_index(year, month):
+    return year * 12 + month
+
+
+def _valid_observation(item, current_year, current_month):
+    """Validate one monthly BLS observation."""
+
+    try:
+        year = int(item["year"])
+        month = int(str(item["period"])[1:])
+        value = float(item["value"])
+    except (ValueError, TypeError, KeyError, IndexError):
+        return None
+
+    period = str(item.get("period", ""))
+
+    if not period.startswith("M"):
+        return None
+
+    if not period[1:].isdigit() or not 1 <= month <= 12:
+        return None
+
+    if not math.isfinite(value):
+        return None
+
+    if _month_index(year, month) > _month_index(
+        current_year, current_month
+    ):
+        return None
+
+    return {
+        "year": year,
+        "month": month,
+        "date": f"{year:04d}-{month:02d}",
+        "value": value,
+    }
+
+
+def _month_age(observation, current_year, current_month):
+    return (
+        _month_index(current_year, current_month)
+        - _month_index(
+            observation["year"],
+            observation["month"],
+        )
+    )
+
 
 def fetch_bls_data():
-    """Fetch and analyze historical US economic indicators."""
+    """Fetch and validate historical US economic indicators."""
 
-    current_year = datetime.now(timezone.utc).year
+    now = datetime.now(timezone.utc)
+    current_year = now.year
+    current_month = now.month
 
     payload = {
         "seriesid": list(BLS_SERIES.values()),
@@ -35,7 +89,9 @@ def fetch_bls_data():
 
     try:
         with urllib.request.urlopen(request, timeout=30) as response:
-            result = json.loads(response.read().decode("utf-8"))
+            result = json.loads(
+                response.read().decode("utf-8")
+            )
 
         if result.get("status") != "REQUEST_SUCCEEDED":
             return {
@@ -43,10 +99,18 @@ def fetch_bls_data():
                 "reason": str(result.get("message")),
             }
 
+        series_list = result.get("Results", {}).get("series")
+
+        if not isinstance(series_list, list):
+            return {
+                "status": "ERROR",
+                "reason": "Invalid BLS response structure.",
+            }
+
         output = {}
 
-        for series in result["Results"]["series"]:
-            series_id = series["seriesID"]
+        for series in series_list:
+            series_id = series.get("seriesID")
 
             name = next(
                 (
@@ -60,49 +124,68 @@ def fetch_bls_data():
                 continue
 
             observations = []
+            seen_months = set()
+            invalid_observations = False
 
             for item in series.get("data", []):
-                period = item.get("period", "")
+                observation = _valid_observation(
+                    item,
+                    current_year,
+                    current_month,
+                )
 
-                if not (
-                    period.startswith("M")
-                    and period[1:].isdigit()
-                    and 1 <= int(period[1:]) <= 12
-                ):
+                if observation is None:
+                    invalid_observations = True
                     continue
 
-                try:
-                    year = int(item["year"])
-                    month = int(period[1:])
-                    value = float(item["value"])
-                except (ValueError, TypeError, KeyError):
+                date = observation["date"]
+
+                if date in seen_months:
+                    invalid_observations = True
                     continue
 
-                observations.append({
-                    "year": year,
-                    "month": month,
-                    "date": f"{year:04d}-{month:02d}",
-                    "value": value,
-                })
+                seen_months.add(date)
+                observations.append(observation)
 
             observations.sort(
                 key=lambda x: (x["year"], x["month"])
             )
 
-            # Keep the latest 13 monthly observations.
-            observations = observations[-13:]
+            observations = observations[-HISTORY_MONTHS:]
 
-            if observations:
-                output[name] = {
-                    "series_id": series_id,
-                    "observations": observations,
-                    "latest": observations[-1],
-                    "previous": (
-                        observations[-2]
-                        if len(observations) >= 2
-                        else None
-                    ),
-                }
+            if len(observations) < 2:
+                continue
+
+            latest = observations[-1]
+            previous = observations[-2]
+
+            latest_age = _month_age(
+                latest, current_year, current_month
+            )
+
+            # The two latest observations must be consecutive months.
+            consecutive = (
+                _month_index(latest["year"], latest["month"])
+                - _month_index(previous["year"], previous["month"])
+                == 1
+            )
+
+            if latest_age > MAX_DATA_AGE_MONTHS:
+                continue
+
+            if not consecutive:
+                continue
+
+            if invalid_observations:
+                continue
+
+            output[name] = {
+                "series_id": series_id,
+                "observations": observations,
+                "latest": latest,
+                "previous": previous,
+                "age_months": latest_age,
+            }
 
         missing = [
             name for name in BLS_SERIES
@@ -115,16 +198,12 @@ def fetch_bls_data():
             latest = cpi["latest"]
             previous = cpi["previous"]
 
-            cpi["monthly_change_percent"] = None
-            cpi["yearly_change_percent"] = None
-
-            if previous and previous["value"] != 0:
-                cpi["monthly_change_percent"] = round(
-                    (
-                        latest["value"] / previous["value"] - 1
-                    ) * 100,
-                    3,
-                )
+            cpi["monthly_change_percent"] = round(
+                (
+                    latest["value"] / previous["value"] - 1
+                ) * 100,
+                3,
+            ) if previous["value"] != 0 else None
 
             year_ago = next(
                 (
@@ -135,45 +214,40 @@ def fetch_bls_data():
                 None,
             )
 
-            if year_ago and year_ago["value"] != 0:
-                cpi["yearly_change_percent"] = round(
+            cpi["yearly_change_percent"] = (
+                round(
                     (
                         latest["value"] / year_ago["value"] - 1
                     ) * 100,
                     3,
                 )
+                if year_ago and year_ago["value"] != 0
+                else None
+            )
 
         # Unemployment calculations.
         if "UNEMPLOYMENT" in output:
             unemployment = output["UNEMPLOYMENT"]
-            latest = unemployment["latest"]
-            previous = unemployment["previous"]
 
-            unemployment["monthly_change_percentage_points"] = None
-
-            if previous:
-                unemployment["monthly_change_percentage_points"] = round(
-                    latest["value"] - previous["value"],
-                    3,
-                )
+            unemployment["monthly_change_percentage_points"] = round(
+                unemployment["latest"]["value"]
+                - unemployment["previous"]["value"],
+                3,
+            )
 
         # Nonfarm payroll calculations.
         if "NONFARM_PAYROLLS" in output:
             payrolls = output["NONFARM_PAYROLLS"]
-            latest = payrolls["latest"]
-            previous = payrolls["previous"]
 
-            payrolls["monthly_change_thousands"] = None
-
-            if previous:
-                payrolls["monthly_change_thousands"] = round(
-                    latest["value"] - previous["value"],
-                    3,
-                )
+            payrolls["monthly_change_thousands"] = round(
+                payrolls["latest"]["value"]
+                - payrolls["previous"]["value"],
+                3,
+            )
 
         return {
             "status": "PARTIAL" if missing else "OK",
-            "retrieved_at": datetime.now(timezone.utc).isoformat(),
+            "retrieved_at": now.isoformat(),
             "source": "US Bureau of Labor Statistics",
             "data": output,
             "missing": missing,
@@ -199,11 +273,18 @@ if __name__ == "__main__":
             print("\nINDICATOR:", name)
             print("LATEST:", item["latest"])
             print("PREVIOUS:", item["previous"])
+            print("AGE MONTHS:", item["age_months"])
             print("HISTORY COUNT:", len(item["observations"]))
 
             if name == "CPI":
-                print("MONTHLY CHANGE %:", item["monthly_change_percent"])
-                print("YEARLY CHANGE %:", item["yearly_change_percent"])
+                print(
+                    "MONTHLY CHANGE %:",
+                    item["monthly_change_percent"],
+                )
+                print(
+                    "YEARLY CHANGE %:",
+                    item["yearly_change_percent"],
+                )
 
             elif name == "UNEMPLOYMENT":
                 print(
