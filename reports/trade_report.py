@@ -1,10 +1,12 @@
 
 """Structured reporting for T.A ALPHA - GOLD AI."""
 
+import math
 from datetime import datetime, timezone
 
 
 VALID_SIGNALS = {"BUY", "SELL", "WAIT"}
+VALID_CALENDAR_RISKS = {"LOW", "MEDIUM", "HIGH", "CRITICAL"}
 
 
 def generate_trade_report(
@@ -17,6 +19,7 @@ def generate_trade_report(
     take_profit=None,
     confidence=0,
     reasons=None,
+    economic_calendar=None,
 ):
     """Generate a validated XAUUSD analysis report."""
 
@@ -26,6 +29,7 @@ def generate_trade_report(
     if (
         not isinstance(confidence, (int, float))
         or isinstance(confidence, bool)
+        or not math.isfinite(confidence)
         or not 0 <= confidence <= 100
     ):
         raise ValueError("Confidence must be between 0 and 100.")
@@ -45,9 +49,9 @@ def generate_trade_report(
     if not isinstance(reasons, list):
         raise ValueError("Reasons must be a list.")
 
+    reasons = list(reasons)
     warnings = []
 
-    # Fundamental validation
     fundamental_status = fundamental.get("status", "UNKNOWN")
 
     if fundamental_status != "READY_FOR_REVIEW":
@@ -57,6 +61,37 @@ def generate_trade_report(
 
     if fundamental.get("invalid_factors"):
         warnings.append("Invalid fundamental data detected.")
+
+    # Economic calendar protection
+    calendar_valid = True
+    calendar_risk = "NOT_CHECKED"
+
+    if economic_calendar is not None:
+        calendar_valid = (
+            isinstance(economic_calendar, dict)
+            and economic_calendar.get("status") == "OK"
+            and economic_calendar.get("calendar_data_valid") is True
+            and economic_calendar.get("highest_risk")
+            in VALID_CALENDAR_RISKS
+        )
+
+        if calendar_valid:
+            calendar_risk = economic_calendar["highest_risk"]
+
+            if calendar_risk in ("HIGH", "CRITICAL"):
+                signal = "WAIT"
+                confidence = 0
+                reasons.append(
+                    f"Trading blocked by {calendar_risk} economic event risk."
+                )
+        else:
+            signal = "WAIT"
+            confidence = 0
+            calendar_risk = "UNKNOWN"
+            reasons.append(
+                "Trading blocked because economic calendar data is invalid or unavailable."
+            )
+            warnings.append("Economic calendar validation failed.")
 
     # Risk validation
     risk_allowed = risk.get("allowed") is True
@@ -68,7 +103,7 @@ def generate_trade_report(
             "Trading blocked because risk authorization is unavailable."
         )
 
-    # Validate the proposed trade plan
+    # Validate trade plan
     if signal in ("BUY", "SELL"):
 
         if any(
@@ -82,19 +117,12 @@ def generate_trade_report(
         elif not all(
             isinstance(value, (int, float))
             and not isinstance(value, bool)
+            and math.isfinite(value)
             for value in (entry, stop_loss, take_profit)
         ):
             signal = "WAIT"
             confidence = 0
             reasons.append("Trade prices are invalid.")
-
-        elif not all(
-            __import__("math").isfinite(float(value))
-            for value in (entry, stop_loss, take_profit)
-        ):
-            signal = "WAIT"
-            confidence = 0
-            reasons.append("Trade prices must be finite.")
 
         elif entry <= 0 or stop_loss <= 0 or take_profit <= 0:
             signal = "WAIT"
@@ -134,6 +162,9 @@ def generate_trade_report(
         },
         "technical_analysis": technical,
         "fundamental_analysis": fundamental,
+        "economic_calendar": economic_calendar,
+        "economic_calendar_valid": calendar_valid,
+        "economic_calendar_risk": calendar_risk,
         "risk_management": risk,
         "fundamental_status": fundamental_status,
         "risk_authorized": risk_allowed,
