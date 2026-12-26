@@ -377,27 +377,25 @@ def analyze_calendar_report(
     if not isinstance(events, list) or not events:
         return _fail_safe_report(
             current_time,
-            "Calendar contains no supported events.",
-        )
 
-    updated_at = _parse_datetime(
-        calendar_report.get("updated_at")
+    retrieved_at = _parse_datetime(
+        calendar_report.get("retrieved_at")
     )
 
-    if updated_at is None:
+    if retrieved_at is None:
         return _fail_safe_report(
             current_time,
-            "Calendar update timestamp is missing or invalid.",
+            "Calendar retrieval timestamp is missing or invalid.",
         )
 
     age_seconds = (
-        current_time - updated_at
+        current_time - retrieved_at
     ).total_seconds()
 
     if age_seconds < 0:
         return _fail_safe_report(
             current_time,
-            "Calendar update timestamp is in the future.",
+            "Calendar retrieval timestamp is in the future.",
         )
 
     max_age_seconds = max_data_age_hours * 3600
@@ -405,9 +403,10 @@ def analyze_calendar_report(
     if age_seconds > max_age_seconds:
         return _fail_safe_report(
             current_time,
-            "Calendar data is stale; safe analysis is blocked.",
+            "Calendar response is stale; safe analysis is blocked.",
             status="STALE",
         )
+
 
     report = analyze_calendar(
         events,
