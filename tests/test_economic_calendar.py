@@ -27,12 +27,20 @@ class TestEconomicCalendar(unittest.TestCase):
             ).isoformat(),
         }
 
-    def make_calendar_report(self, events=None, updated_at=None):
+    def make_calendar_report(
+        self,
+        events=None,
+        updated_at=None,
+        retrieved_at=None,
+    ):
         return {
             "status": "OK",
             "source": "XOOMAR",
             "updated_at": (
                 updated_at or self.now.isoformat()
+            ),
+            "retrieved_at": (
+                retrieved_at or self.now.isoformat()
             ),
             "events": (
                 events if events is not None
@@ -226,7 +234,7 @@ class TestEconomicCalendar(unittest.TestCase):
 
         report = analyze_calendar_report(
             self.make_calendar_report(
-                updated_at=old_time
+                retrieved_at=old_time
             ),
             now=self.now,
         )
@@ -242,7 +250,7 @@ class TestEconomicCalendar(unittest.TestCase):
 
         report = analyze_calendar_report(
             self.make_calendar_report(
-                updated_at=future_time
+                retrieved_at=future_time
             ),
             now=self.now,
         )
