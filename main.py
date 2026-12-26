@@ -1,3 +1,4 @@
+
 """Main controller for T.A ALPHA - GOLD AI."""
 
 from data.mt5_connector import (
@@ -9,7 +10,9 @@ from data.mt5_connector import (
 )
 
 from analysis.technical import analyze_trend
-from analysis.fundamental import create_fundamental_report
+from analysis.fundamental_data import fetch_bls_data
+from analysis.macro_data import fetch_macro_data
+from analysis.fundamental_scoring import score_fundamental_data
 from analysis.calendar_data import fetch_economic_calendar
 from analysis.economic_calendar import analyze_calendar_report
 from risk.risk_manager import check_daily_limits
@@ -35,11 +38,8 @@ def run_analysis():
         print("Equity:", account["equity"])
         print("Trade mode:", account["trade_mode"])
 
-        if account["balance"] <= 0:
-            raise RuntimeError("Invalid account balance.")
-
-        if account["equity"] <= 0:
-            raise RuntimeError("Invalid account equity.")
+        if account["balance"] <= 0 or account["equity"] <= 0:
+            raise RuntimeError("Invalid account balance or equity.")
 
         symbol_info = get_symbol_metadata()
 
@@ -51,21 +51,23 @@ def run_analysis():
         print("Maximum volume:", symbol_info["volume_max"])
         print("Volume step:", symbol_info["volume_step"])
 
-        # Read completed candles only.
+        # Technical analysis
         h1_data = get_market_data("H1", bars=300)
         m15_data = get_market_data("M15", bars=300)
 
         h1_analysis = analyze_trend(h1_data)
         m15_analysis = analyze_trend(m15_data)
 
-        # Fundamental analysis.
-        fundamental = create_fundamental_report()
+        # Integrated fundamental analysis
+        bls_data = fetch_bls_data()
+        macro_data = fetch_macro_data()
+        fundamental = score_fundamental_data(bls_data, macro_data)
 
-        # Economic calendar analysis.
+        # Economic calendar
         calendar_data = fetch_economic_calendar()
         calendar_analysis = analyze_calendar_report(calendar_data)
 
-        # Read daily trading history from MT5.
+        # Daily trading history
         daily_history = get_daily_trade_history()
 
         if daily_history.get("status") == "OK":
@@ -79,41 +81,33 @@ def run_analysis():
                 losses_today=None,
             )
 
-        # No BUY or SELL signal is authorized at this stage.
+        # Analysis only. No trading signals are authorized.
         signal = "WAIT"
-        reasons = []
+        reasons = [
+            "Fundamental analysis uses live BLS and FRED data.",
+            "Fundamental scoring is preliminary and requires calibration.",
+            "No BUY or SELL signal is authorized at this stage.",
+            "Entry confirmation engine is not implemented yet.",
+        ]
+
+        if fundamental.get("status") != "OK":
+            reasons.append("Fundamental data is incomplete or unavailable.")
 
         if daily_history.get("status") != "OK":
-            reasons.append(
-                "Daily trading history is unavailable or uncertain."
-            )
+            reasons.append("Daily trading history is unavailable or uncertain.")
             reasons.append(
                 daily_history.get("reason", "Unknown history error.")
             )
         else:
-            reasons.append(
-                "Daily trading history retrieved from MT5."
-            )
-
-        reasons.append(
-            "Fundamental analysis is connected; its data coverage must be reviewed."
-        )
+            reasons.append("Daily trading history retrieved from MT5.")
 
         if calendar_analysis.get("calendar_data_valid") is True:
-            reasons.append(
-                "Economic calendar data passed validation."
-            )
+            reasons.append("Economic calendar data passed validation.")
         else:
             reasons.append(
                 "Economic calendar is invalid or unavailable; trading is blocked."
             )
 
-        reasons.append(
-            "Entry confirmation engine is not implemented yet."
-        )
-        reasons.append(
-            "No BUY or SELL signal is authorized at this stage."
-        )
         reasons.append(daily_limits["reason"])
 
         report = generate_trade_report(
@@ -134,11 +128,15 @@ def run_analysis():
 
         print("\nH1 TREND:", h1_analysis["trend"])
         print("M15 TREND:", m15_analysis["trend"])
-
-        print("\nH1 RSI:", h1_analysis["rsi"])
+        print("H1 RSI:", h1_analysis["rsi"])
         print("M15 RSI:", m15_analysis["rsi"])
 
-        print("\nFUNDAMENTAL COVERAGE:", fundamental["coverage"], "%")
+        print("\nFUNDAMENTAL ANALYSIS")
+        print("Status:", fundamental.get("status"))
+        print("Coverage:", fundamental.get("available_weight", 0) * 100, "%")
+        print("Factor count:", fundamental.get("factor_count"))
+        print("Score:", fundamental.get("score"))
+        print("Economic bias:", fundamental.get("economic_bias"))
 
         print("\nECONOMIC CALENDAR")
         print("Provider status:", calendar_data.get("status"))
@@ -152,8 +150,7 @@ def run_analysis():
         print("\nDAILY HISTORY STATUS:", daily_history.get("status"))
         print("TRADES TODAY:", daily_history.get("trades_today", "UNKNOWN"))
         print("LOSSES TODAY:", daily_history.get("losses_today", "UNKNOWN"))
-
-        print("\nDAILY LIMIT STATUS:", daily_limits["status"])
+        print("DAILY LIMIT STATUS:", daily_limits["status"])
 
         print("\nREASONS:")
         for reason in report["reasons"]:
