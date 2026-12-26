@@ -1,5 +1,3 @@
-C:\Users\Administrator\Documents\TA-ALFHA-main\TA-ALPHA-main\TA-ALPHA-main>type main.py
-
 """Main controller for T.A ALPHA - GOLD AI."""
 
 from data.mt5_connector import (
@@ -12,9 +10,10 @@ from data.mt5_connector import (
 
 from analysis.technical import analyze_trend
 from analysis.fundamental import create_fundamental_report
+from analysis.calendar_data import fetch_economic_calendar
+from analysis.economic_calendar import analyze_calendar_report
 from risk.risk_manager import check_daily_limits
 from reports.trade_report import generate_trade_report
-
 
 def run_analysis():
     connected = False
@@ -59,7 +58,12 @@ def run_analysis():
         h1_analysis = analyze_trend(h1_data)
         m15_analysis = analyze_trend(m15_data)
 
+        # Fundamental analysis.
         fundamental = create_fundamental_report()
+
+        # Economic calendar analysis.
+        calendar_data = fetch_economic_calendar()
+        calendar_analysis = analyze_calendar_report(calendar_data)
 
         # Read daily trading history from MT5.
         daily_history = get_daily_trade_history()
@@ -75,30 +79,41 @@ def run_analysis():
                 losses_today=None,
             )
 
+        # No BUY or SELL signal is authorized at this stage.
         signal = "WAIT"
-
         reasons = []
 
         if daily_history.get("status") != "OK":
             reasons.append(
-                "Daily trade history is unavailable or uncertain."
+                "Daily trading history is unavailable or uncertain."
             )
-            reasons.append(daily_history.get("reason", "Unknown history error."))
+            reasons.append(
+                daily_history.get("reason", "Unknown history error.")
+            )
         else:
             reasons.append(
                 "Daily trading history retrieved from MT5."
             )
 
         reasons.append(
-            "Fundamental news data is not connected yet."
+            "Fundamental analysis is connected; its data coverage must be reviewed."
         )
+
+        if calendar_analysis.get("calendar_data_valid") is True:
+            reasons.append(
+                "Economic calendar data passed validation."
+            )
+        else:
+            reasons.append(
+                "Economic calendar is invalid or unavailable; trading is blocked."
+            )
+
         reasons.append(
             "Entry confirmation engine is not implemented yet."
         )
         reasons.append(
             "No BUY or SELL signal is authorized at this stage."
         )
-
         reasons.append(daily_limits["reason"])
 
         report = generate_trade_report(
@@ -111,6 +126,7 @@ def run_analysis():
             signal=signal,
             confidence=0,
             reasons=reasons,
+            economic_calendar=calendar_analysis,
         )
 
         print("\nDECISION:", report["decision"])
@@ -124,6 +140,15 @@ def run_analysis():
 
         print("\nFUNDAMENTAL COVERAGE:", fundamental["coverage"], "%")
 
+        print("\nECONOMIC CALENDAR")
+        print("Provider status:", calendar_data.get("status"))
+        print("Source:", calendar_data.get("source"))
+        print("Updated at:", calendar_data.get("updated_at"))
+        print("Calendar valid:", calendar_analysis.get("calendar_data_valid"))
+        print("Calendar risk:", calendar_analysis.get("highest_risk"))
+        print("Calendar decision:", calendar_analysis.get("decision"))
+        print("Event count:", calendar_analysis.get("event_count"))
+
         print("\nDAILY HISTORY STATUS:", daily_history.get("status"))
         print("TRADES TODAY:", daily_history.get("trades_today", "UNKNOWN"))
         print("LOSSES TODAY:", daily_history.get("losses_today", "UNKNOWN"))
@@ -135,6 +160,7 @@ def run_analysis():
             print("-", reason)
 
         print("\nMANUAL TRADING ONLY")
+        print("Automatic trading: DISABLED")
         print("No orders have been sent to MT5.")
 
     except Exception as error:
@@ -146,7 +172,6 @@ def run_analysis():
         if connected:
             disconnect_mt5()
             print("\nMT5 CONNECTION: CLOSED")
-
 
 if __name__ == "__main__":
     run_analysis()
