@@ -116,6 +116,9 @@ def _validate_event(event):
 
     event_type = event.get("type")
 
+    if not isinstance(event_type, str):
+        return None
+
     if event_type not in SUPPORTED_EVENTS:
         return None
 
@@ -206,7 +209,10 @@ def _fail_safe_report(now, reason, status="ERROR"):
         "automatic_trading": False,
         "orders_sent": False,
         "calendar_data_valid": False,
-        "warnings": [reason, "Calendar unavailable or untrusted; WAIT enforced."],
+        "warnings": [
+            reason,
+            "Calendar unavailable or untrusted; WAIT enforced.",
+        ],
         "events": [],
     }
 
@@ -336,7 +342,7 @@ def analyze_calendar_report(
     """Validate a provider report before analyzing its events.
 
     Invalid, failed, empty, future-dated, or stale reports always
-    produce WAIT. The source update timestamp is checked in UTC.
+    produce WAIT. The retrieval timestamp is checked in UTC.
     """
 
     current_time = (
@@ -377,6 +383,8 @@ def analyze_calendar_report(
     if not isinstance(events, list) or not events:
         return _fail_safe_report(
             current_time,
+            "Calendar contains no supported events.",
+        )
 
     retrieved_at = _parse_datetime(
         calendar_report.get("retrieved_at")
@@ -407,7 +415,6 @@ def analyze_calendar_report(
             status="STALE",
         )
 
-
     report = analyze_calendar(
         events,
         now=current_time,
@@ -415,9 +422,24 @@ def analyze_calendar_report(
         after_minutes=after_minutes,
     )
 
+    if report["event_count"] == 0:
+        return _fail_safe_report(
+            current_time,
+            "Calendar contains no valid supported events.",
+        )
+
+    updated_at = _parse_datetime(
+        calendar_report.get("updated_at")
+    )
+
     report["calendar_data_valid"] = True
     report["calendar_source"] = calendar_report.get("source")
-    report["calendar_updated_at"] = updated_at.isoformat()
+    report["calendar_updated_at"] = (
+        updated_at.isoformat()
+        if updated_at is not None
+        else None
+    )
+    report["calendar_retrieved_at"] = retrieved_at.isoformat()
     report["calendar_age_hours"] = round(
         age_seconds / 3600,
         2,
