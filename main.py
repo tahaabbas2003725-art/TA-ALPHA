@@ -1,3 +1,4 @@
+C:\Users\Administrator\Documents\TA-ALFHA-main\TA-ALPHA-main\TA-ALPHA-main>type main.py
 
 """Main controller for T.A ALPHA - GOLD AI."""
 
