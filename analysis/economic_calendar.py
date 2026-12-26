@@ -104,7 +104,6 @@ def _fomc_subtype(event):
     if any(term in normalized for term in policy_terms):
         return "POLICY_DECISION"
 
-    # Unknown FOMC events remain critical as a safety measure.
     return "OTHER"
 
 
@@ -342,7 +341,8 @@ def analyze_calendar_report(
     """Validate a provider report before analyzing its events.
 
     Invalid, failed, empty, future-dated, or stale reports always
-    produce WAIT. The retrieval timestamp is checked in UTC.
+    produce WAIT. Retrieval time determines data freshness.
+    Provider update time is separately validated.
     """
 
     current_time = (
@@ -386,6 +386,25 @@ def analyze_calendar_report(
             "Calendar contains no supported events.",
         )
 
+    # Validate the provider's update timestamp.
+    # This timestamp is informational, not the freshness clock.
+    updated_at = _parse_datetime(
+        calendar_report.get("updated_at")
+    )
+
+    if updated_at is None:
+        return _fail_safe_report(
+            current_time,
+            "Calendar update timestamp is missing or invalid.",
+        )
+
+    if updated_at > current_time:
+        return _fail_safe_report(
+            current_time,
+            "Calendar update timestamp is in the future.",
+        )
+
+    # Use retrieval time to measure response freshness.
     retrieved_at = _parse_datetime(
         calendar_report.get("retrieved_at")
     )
@@ -428,17 +447,9 @@ def analyze_calendar_report(
             "Calendar contains no valid supported events.",
         )
 
-    updated_at = _parse_datetime(
-        calendar_report.get("updated_at")
-    )
-
     report["calendar_data_valid"] = True
     report["calendar_source"] = calendar_report.get("source")
-    report["calendar_updated_at"] = (
-        updated_at.isoformat()
-        if updated_at is not None
-        else None
-    )
+    report["calendar_updated_at"] = updated_at.isoformat()
     report["calendar_retrieved_at"] = retrieved_at.isoformat()
     report["calendar_age_hours"] = round(
         age_seconds / 3600,
