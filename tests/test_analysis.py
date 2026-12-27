@@ -3,6 +3,8 @@
 
 import unittest
 from datetime import datetime, timezone, timedelta
+from types import SimpleNamespace
+from unittest.mock import patch
 
 import numpy as np
 import pandas as pd
@@ -19,11 +21,11 @@ from analysis.fundamental_scoring import (
 
 from risk.risk_manager import (
     calculate_position_risk,
+    calculate_position_size,
     check_daily_limits,
 )
 
 from reports.trade_report import generate_trade_report
-
 
 def create_test_market_data(count=300):
     """Generate deterministic sample OHLC data."""
@@ -42,7 +44,6 @@ def create_test_market_data(count=300):
         ),
     })
 
-
 def last_completed_month():
     """Return the last completed calendar month."""
 
@@ -50,7 +51,6 @@ def last_completed_month():
         datetime.now(timezone.utc).replace(day=1)
         - timedelta(days=1)
     )
-
 
 def create_test_bls_item(latest_value, previous_value, stale=False):
     """Create BLS data matching the production format."""
@@ -75,7 +75,6 @@ def create_test_bls_item(latest_value, previous_value, stale=False):
             "value": previous_value,
         },
     }
-
 
 def create_test_fundamental_data():
     """Create valid macro and BLS test reports."""
@@ -121,7 +120,6 @@ def create_test_fundamental_data():
             "data": macro_data,
         },
     )
-
 
 class TestTechnicalAnalysis(unittest.TestCase):
 
@@ -171,7 +169,6 @@ class TestTechnicalAnalysis(unittest.TestCase):
         with self.assertRaises(ValueError):
             calculate_indicators(data)
 
-
 class TestRiskManagement(unittest.TestCase):
 
     def test_risk_amount(self):
@@ -205,6 +202,66 @@ class TestRiskManagement(unittest.TestCase):
 
         self.assertFalse(result["allowed"])
 
+    @patch("risk.risk_manager.mt5.order_calc_profit")
+    @patch("risk.risk_manager.mt5.symbol_info")
+    def test_position_size_stays_within_risk_budget(
+        self,
+        mock_symbol_info,
+        mock_order_calc_profit,
+    ):
+        mock_symbol_info.return_value = SimpleNamespace(
+            volume_min=0.01,
+            volume_max=100.0,
+            volume_step=0.01,
+        )
+
+        mock_order_calc_profit.side_effect = (
+            lambda action, symbol, volume, entry, stop:
+            -abs(entry - stop) * volume * 100
+        )
+
+        result = calculate_position_size(
+            symbol="XAUUSD.c",
+            order_type="BUY",
+            entry_price=2700,
+            stop_loss=2690,
+            balance=1000,
+            risk_percent=2,
+        )
+
+        self.assertEqual(result["status"], "CALCULATED")
+        self.assertGreater(result["volume"], 0)
+        self.assertLessEqual(
+            result["estimated_loss"],
+            result["risk_budget"],
+        )
+
+    @patch("risk.risk_manager.mt5.order_calc_profit")
+    @patch("risk.risk_manager.mt5.symbol_info")
+    def test_position_size_rejected_when_minimum_lot_exceeds_risk(
+        self,
+        mock_symbol_info,
+        mock_order_calc_profit,
+    ):
+        mock_symbol_info.return_value = SimpleNamespace(
+            volume_min=0.01,
+            volume_max=100.0,
+            volume_step=0.01,
+        )
+
+        mock_order_calc_profit.return_value = -25.0
+
+        result = calculate_position_size(
+            symbol="XAUUSD.c",
+            order_type="BUY",
+            entry_price=2700,
+            stop_loss=2690,
+            balance=1000,
+            risk_percent=2,
+        )
+
+        self.assertEqual(result["status"], "REJECTED")
+        self.assertEqual(result["volume"], 0)
 
 class TestTradeReport(unittest.TestCase):
 
@@ -248,7 +305,6 @@ class TestTradeReport(unittest.TestCase):
 
         self.assertFalse(report["automatic_trading"])
         self.assertFalse(report["orders_sent"])
-
 
 class TestFundamentalScoring(unittest.TestCase):
 
@@ -518,7 +574,6 @@ class TestFundamentalScoring(unittest.TestCase):
         result = score_fundamental_data(economic, macro)
 
         self.assertNotIn("USD_INDEX", result["factors"])
-
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
