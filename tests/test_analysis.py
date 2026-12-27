@@ -306,6 +306,31 @@ class TestTradeReport(unittest.TestCase):
         self.assertFalse(report["automatic_trading"])
         self.assertFalse(report["orders_sent"])
 
+    def test_ok_fundamental_status_has_no_incomplete_warning(self):
+        report = generate_trade_report(
+            technical={},
+            fundamental={"status": "OK"},
+            risk={"allowed": False},
+        )
+
+        self.assertEqual(report["fundamental_status"], "OK")
+        self.assertNotIn(
+            "Fundamental data is incomplete or requires validation.",
+            report["warnings"],
+        )
+
+    def test_unknown_fundamental_status_produces_warning(self):
+        report = generate_trade_report(
+            technical={},
+            fundamental={"status": "UNKNOWN"},
+            risk={"allowed": False},
+        )
+
+        self.assertIn(
+            "Fundamental data is incomplete or requires validation.",
+            report["warnings"],
+        )
+
 class TestFundamentalScoring(unittest.TestCase):
 
     def test_all_seven_factors_are_detected(self):
