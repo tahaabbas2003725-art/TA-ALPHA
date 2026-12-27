@@ -54,7 +54,7 @@ def generate_trade_report(
 
     fundamental_status = fundamental.get("status", "UNKNOWN")
 
-    if fundamental_status != "READY_FOR_REVIEW":
+    if fundamental_status not in {"OK", "READY_FOR_REVIEW"}:
         warnings.append(
             "Fundamental data is incomplete or requires validation."
         )
