@@ -15,6 +15,7 @@ VALID_DIRECTIONS = {"BUY", "SELL"}
 STRUCTURE_LOOKBACK = 20
 SWING_RADIUS = 2
 
+
 def _validate_analysis(data, timeframe):
     """Validate technical analysis output."""
 
@@ -56,12 +57,6 @@ def _validate_analysis(data, timeframe):
                     f"Invalid {key} in {timeframe} analysis."
                 )
 
-    if data["trend"] not in VALID_TRENDS:
-        if data["trend"] != "SIDEWAYS":
-            raise ValueError(
-                f"Unknown {timeframe} trend."
-            )
-
     if data["close"] <= 0:
         raise ValueError(
             f"Invalid {timeframe} close price."
@@ -78,6 +73,7 @@ def _validate_analysis(data, timeframe):
         )
 
     return data
+
 
 def _get_market_structure(data, direction):
     """Find the nearest confirmed swing support or resistance."""
@@ -98,10 +94,10 @@ def _get_market_structure(data, direction):
             "high, low and close columns."
         )
 
-    if len(data) < (SWING_RADIUS * 2 + 1):
+    if len(data) < STRUCTURE_LOOKBACK:
         raise ValueError(
-            "At least five candles are required "
-            "for swing detection."
+            f"At least {STRUCTURE_LOOKBACK} candles are required "
+            "for market structure detection."
         )
 
     recent = data.iloc[-STRUCTURE_LOOKBACK:].reset_index(
@@ -138,6 +134,11 @@ def _get_market_structure(data, direction):
         if close <= 0:
             raise ValueError(
                 "Candle close must be positive."
+            )
+
+        if close > high or close < low:
+            raise ValueError(
+                "Candle close must be between high and low."
             )
 
         highs.append(high)
@@ -182,7 +183,7 @@ def _get_market_structure(data, direction):
                 and level > min(neighbors)
             )
 
-            if is_swing and level > current_price:
+            if is_swing:
                 swing_levels.append(level)
 
     if not swing_levels:
@@ -200,6 +201,70 @@ def _get_market_structure(data, direction):
         return float(max(swing_levels))
 
     return float(min(swing_levels))
+
+
+def _calculate_confidence(
+    signal,
+    rsi,
+    volatility_ratio,
+    entry,
+    structure_level,
+    atr,
+):
+    """Calculate confidence using five independent components."""
+
+    # Trend alignment: 30 points.
+    trend_score = 30.0
+
+    # MACD confirmation: 25 points.
+    momentum_score = 25.0
+
+    # RSI quality: 15 points.
+    if signal == "BUY":
+        rsi_distance = min(rsi - 50, 70 - rsi)
+    else:
+        rsi_distance = min(rsi - 30, 50 - rsi)
+
+    rsi_score = 15.0 * min(
+        max(rsi_distance, 0.0) / 10.0,
+        1.0,
+    )
+
+    # ATR quality: 15 points.
+    ideal_atr_ratio = 0.006
+
+    atr_deviation = abs(
+        volatility_ratio - ideal_atr_ratio
+    )
+
+    atr_score = 15.0 * max(
+        0.0,
+        1.0 - (atr_deviation / 0.024),
+    )
+
+    # Market structure proximity: 15 points.
+    structure_distance = abs(
+        entry - structure_level
+    )
+
+    structure_score = 15.0 * max(
+        0.0,
+        1.0 - (structure_distance / (3.0 * atr)),
+    )
+
+    confidence = (
+        trend_score
+        + momentum_score
+        + rsi_score
+        + atr_score
+        + structure_score
+    )
+
+    return round(
+        min(max(confidence, 0.0), 100.0),
+        2,
+    )
+
 
 def confirm_entry(h4_data, h1_data, m15_data):
     """Analyze H4, H1 and M15 and confirm a potential entry.
@@ -241,7 +306,7 @@ def confirm_entry(h4_data, h1_data, m15_data):
         for trend in trends.values()
     ):
         return _wait_result(
-            "Trend alignment is incomplete or sideways.",
+            "Trend alignment is incomplete, unknown or sideways.",
             trends,
         )
 
@@ -390,12 +455,19 @@ def confirm_entry(h4_data, h1_data, m15_data):
         "Estimated risk/reward ratio is 1:2."
     )
 
-    # Step 7: Confidence scoring.
-    confidence = 100
+    # Step 7: Calculate confidence.
+    confidence = _calculate_confidence(
+        signal=signal,
+        rsi=rsi,
+        volatility_ratio=volatility_ratio,
+        entry=entry,
+        structure_level=structure_level,
+        atr=atr,
+    )
 
     return {
         "decision": signal,
-        "confidence": float(confidence),
+        "confidence": confidence,
         "trends": trends,
         "entry": round(entry, 2),
         "stop_loss": round(stop_loss, 2),
@@ -410,6 +482,7 @@ def confirm_entry(h4_data, h1_data, m15_data):
         "automatic_trading": False,
         "orders_sent": False,
     }
+
 
 def _wait_result(
     reason,
