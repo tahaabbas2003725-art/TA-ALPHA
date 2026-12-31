@@ -8,6 +8,7 @@ import pandas as pd
 
 from analysis.entry_confirmation import confirm_entry
 
+
 def make_market_data():
     """Create valid synthetic OHLC candles."""
     rows = []
@@ -22,6 +23,7 @@ def make_market_data():
         })
 
     return pd.DataFrame(rows)
+
 
 def make_analysis(
     trend="BULLISH",
@@ -41,6 +43,7 @@ def make_analysis(
         "macd_hist": macd_hist,
         "atr": atr,
     }
+
 
 class TestEntryConfirmation(unittest.TestCase):
 
@@ -162,8 +165,8 @@ class TestEntryConfirmation(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.run_engine(
                 self.bullish,
-                self.bullish,
                 invalid_rsi,
+                self.bullish,
             )
 
     def test_missing_analysis_field_raises_error(self):
@@ -229,6 +232,7 @@ class TestEntryConfirmation(unittest.TestCase):
                 result["risk_reward_ratio"],
                 2.0,
             )
+
 
 if __name__ == "__main__":
     unittest.main()
