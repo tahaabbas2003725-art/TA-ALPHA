@@ -1,14 +1,16 @@
 
 """Read-only MetaTrader 5 connector."""
+
 import MetaTrader5 as mt5
 import pandas as pd
 
 from config import SYMBOL, DEMO_MODE
 
-
 def connect_mt5():
     if not mt5.initialize():
-        raise RuntimeError(f"MT5 initialization failed: {mt5.last_error()}")
+        raise RuntimeError(
+            f"MT5 initialization failed: {mt5.last_error()}"
+        )
 
     account = mt5.account_info()
 
@@ -30,28 +32,46 @@ def connect_mt5():
         "trade_mode": int(account.trade_mode),
     }
 
-
 def get_symbol_metadata():
     if not mt5.symbol_select(SYMBOL, True):
         raise RuntimeError(f"Symbol unavailable: {SYMBOL}")
 
+    # Read symbol specifications.
     info = mt5.symbol_info(SYMBOL)
 
     if info is None:
-        raise RuntimeError("Cannot read symbol specifications.")
+        raise RuntimeError(
+            f"Cannot read symbol specifications: {mt5.last_error()}"
+        )
+
+    tick_value = float(info.trade_tick_value)
+    tick_value_profit = float(info.trade_tick_value_profit)
+    tick_value_loss = float(info.trade_tick_value_loss)
+
+    # Use profit/loss tick values if the generic value is unavailable.
+    if tick_value <= 0:
+        available_values = [
+            value
+            for value in (tick_value_profit, tick_value_loss)
+            if value > 0
+        ]
+
+        if available_values:
+            tick_value = sum(available_values) / len(available_values)
 
     return {
         "symbol": SYMBOL,
         "digits": info.digits,
         "point": info.point,
         "tick_size": info.trade_tick_size,
-        "tick_value": info.trade_tick_value,
+        "tick_value": tick_value,
+        "tick_value_profit": tick_value_profit,
+        "tick_value_loss": tick_value_loss,
         "volume_min": info.volume_min,
         "volume_max": info.volume_max,
         "volume_step": info.volume_step,
         "contract_size": info.trade_contract_size,
     }
-
 
 def get_market_data(timeframe, bars=300):
     if not mt5.terminal_info():
@@ -81,17 +101,22 @@ def get_market_data(timeframe, bars=300):
         SYMBOL,
         timeframe_map[timeframe],
         1,
-        bars
+        bars,
     )
 
     if rates is None or len(rates) == 0:
-        raise RuntimeError(f"No market data: {mt5.last_error()}")
+        raise RuntimeError(
+            f"No market data: {mt5.last_error()}"
+        )
 
     data = pd.DataFrame(rates)
-    data["time"] = pd.to_datetime(data["time"], unit="s", utc=True)
+    data["time"] = pd.to_datetime(
+        data["time"],
+        unit="s",
+        utc=True,
+    )
 
     return data.sort_values("time").reset_index(drop=True)
-
 
 def disconnect_mt5():
     mt5.shutdown()
@@ -108,8 +133,7 @@ def get_daily_trade_history():
             "reason": "MT5 is not connected.",
         }
 
-    # The opening time of the current D1 candle is the broker's
-    # trading-day boundary, represented by MT5 as a Unix timestamp.
+    # Read the current broker D1 candle.
     daily_rates = mt5.copy_rates_from_pos(
         SYMBOL,
         mt5.TIMEFRAME_D1,
@@ -120,7 +144,9 @@ def get_daily_trade_history():
     if daily_rates is None or len(daily_rates) == 0:
         return {
             "status": "UNKNOWN",
-            "reason": f"Cannot read broker D1 candle: {mt5.last_error()}",
+            "reason": (
+                f"Cannot read broker D1 candle: {mt5.last_error()}"
+            ),
         }
 
     day_start = datetime.fromtimestamp(
@@ -141,11 +167,17 @@ def get_daily_trade_history():
     if deals is None:
         return {
             "status": "UNKNOWN",
-            "reason": f"Cannot read daily deal history: {mt5.last_error()}",
+            "reason": (
+                f"Cannot read daily deal history: {mt5.last_error()}"
+            ),
         }
 
     # Ignore deposits, withdrawals and other balance operations.
-    trade_types = (mt5.DEAL_TYPE_BUY, mt5.DEAL_TYPE_SELL)
+    trade_types = (
+        mt5.DEAL_TYPE_BUY,
+        mt5.DEAL_TYPE_SELL,
+    )
+
     exit_entries = (
         mt5.DEAL_ENTRY_OUT,
         mt5.DEAL_ENTRY_OUT_BY,
