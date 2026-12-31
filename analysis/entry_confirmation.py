@@ -1,3 +1,4 @@
+
 """Entry confirmation engine for T.A ALPHA - GOLD AI.
 
 Analysis only.
@@ -8,15 +9,19 @@ import math
 
 from analysis.technical import analyze_trend
 
-
 VALID_TRENDS = {"BULLISH", "BEARISH"}
+VALID_DIRECTIONS = {"BUY", "SELL"}
 
+STRUCTURE_LOOKBACK = 20
+SWING_RADIUS = 2
 
 def _validate_analysis(data, timeframe):
     """Validate technical analysis output."""
 
     if not isinstance(data, dict):
-        raise ValueError(f"{timeframe} analysis must be a dictionary.")
+        raise ValueError(
+            f"{timeframe} analysis must be a dictionary."
+        )
 
     required = [
         "trend",
@@ -38,7 +43,9 @@ def _validate_analysis(data, timeframe):
 
         if key == "trend":
             if not isinstance(value, str):
-                raise ValueError(f"Invalid {timeframe} trend.")
+                raise ValueError(
+                    f"Invalid {timeframe} trend."
+                )
         else:
             if (
                 not isinstance(value, (int, float))
@@ -49,33 +56,150 @@ def _validate_analysis(data, timeframe):
                     f"Invalid {key} in {timeframe} analysis."
                 )
 
+    if data["trend"] not in VALID_TRENDS:
+        if data["trend"] != "SIDEWAYS":
+            raise ValueError(
+                f"Unknown {timeframe} trend."
+            )
+
     if data["close"] <= 0:
-        raise ValueError(f"Invalid {timeframe} close price.")
+        raise ValueError(
+            f"Invalid {timeframe} close price."
+        )
 
     if data["atr"] <= 0:
-        raise ValueError(f"Invalid {timeframe} ATR.")
+        raise ValueError(
+            f"Invalid {timeframe} ATR."
+        )
 
     if not 0 <= data["rsi"] <= 100:
-        raise ValueError(f"Invalid {timeframe} RSI.")
+        raise ValueError(
+            f"Invalid {timeframe} RSI."
+        )
 
     return data
 
-
 def _get_market_structure(data, direction):
-    """Identify recent support or resistance using completed candles."""
+    """Find the nearest confirmed swing support or resistance."""
 
-    if len(data) < 20:
+    if direction not in VALID_DIRECTIONS:
         raise ValueError(
-            "At least 20 M15 candles are required for market structure."
+            "Direction must be BUY or SELL."
         )
 
-    recent = data.iloc[-20:]
+    required_columns = {"high", "low", "close"}
+
+    if (
+        not hasattr(data, "columns")
+        or not required_columns.issubset(set(data.columns))
+    ):
+        raise ValueError(
+            "Market structure data must contain "
+            "high, low and close columns."
+        )
+
+    if len(data) < (SWING_RADIUS * 2 + 1):
+        raise ValueError(
+            "At least five candles are required "
+            "for swing detection."
+        )
+
+    recent = data.iloc[-STRUCTURE_LOOKBACK:].reset_index(
+        drop=True
+    )
+
+    highs = []
+    lows = []
+    closes = []
+
+    for _, candle in recent.iterrows():
+        try:
+            high = float(candle["high"])
+            low = float(candle["low"])
+            close = float(candle["close"])
+        except (TypeError, ValueError, KeyError):
+            raise ValueError(
+                "Market structure contains invalid price data."
+            )
+
+        if not all(
+            math.isfinite(value)
+            for value in (high, low, close)
+        ):
+            raise ValueError(
+                "Market structure contains non-finite prices."
+            )
+
+        if high < low:
+            raise ValueError(
+                "Candle high cannot be below candle low."
+            )
+
+        if close <= 0:
+            raise ValueError(
+                "Candle close must be positive."
+            )
+
+        highs.append(high)
+        lows.append(low)
+        closes.append(close)
+
+    current_price = closes[-1]
+    swing_levels = []
+
+    for index in range(
+        SWING_RADIUS,
+        len(recent) - SWING_RADIUS,
+    ):
+        left = slice(
+            index - SWING_RADIUS,
+            index,
+        )
+
+        right = slice(
+            index + 1,
+            index + SWING_RADIUS + 1,
+        )
+
+        if direction == "BUY":
+            neighbors = lows[left] + lows[right]
+            level = lows[index]
+
+            is_swing = (
+                level <= min(neighbors)
+                and level < max(neighbors)
+            )
+
+            if is_swing and level < current_price:
+                swing_levels.append(level)
+
+        else:
+            neighbors = highs[left] + highs[right]
+            level = highs[index]
+
+            is_swing = (
+                level >= max(neighbors)
+                and level > min(neighbors)
+            )
+
+            if is_swing and level > current_price:
+                swing_levels.append(level)
+
+    if not swing_levels:
+        side = (
+            "support"
+            if direction == "BUY"
+            else "resistance"
+        )
+
+        raise ValueError(
+            f"No confirmed swing {side} found."
+        )
 
     if direction == "BUY":
-        return float(recent["low"].min())
+        return float(max(swing_levels))
 
-    return float(recent["high"].max())
-
+    return float(min(swing_levels))
 
 def confirm_entry(h4_data, h1_data, m15_data):
     """Analyze H4, H1 and M15 and confirm a potential entry.
@@ -129,10 +253,11 @@ def confirm_entry(h4_data, h1_data, m15_data):
 
     direction = trends["H4"]
 
-    if direction == "BULLISH":
-        signal = "BUY"
-    else:
-        signal = "SELL"
+    signal = (
+        "BUY"
+        if direction == "BULLISH"
+        else "SELL"
+    )
 
     reasons.append(
         f"H4, H1 and M15 are aligned: {direction}."
@@ -157,7 +282,9 @@ def confirm_entry(h4_data, h1_data, m15_data):
             reasons,
         )
 
-    reasons.append("M15 MACD momentum confirmed.")
+    reasons.append(
+        "M15 MACD momentum confirmed."
+    )
 
     # Step 3: RSI confirmation.
     rsi = m15["rsi"]
@@ -174,7 +301,9 @@ def confirm_entry(h4_data, h1_data, m15_data):
             reasons,
         )
 
-    reasons.append("M15 RSI confirms directional momentum.")
+    reasons.append(
+        "M15 RSI confirms directional momentum."
+    )
 
     # Step 4: Volatility validation.
     atr = m15["atr"]
@@ -189,22 +318,24 @@ def confirm_entry(h4_data, h1_data, m15_data):
             reasons,
         )
 
-    reasons.append("M15 ATR volatility passed validation.")
-
-    # Step 5: Market structure.
-    structure_level = _get_market_structure(
-        m15_data,
-        signal,
+    reasons.append(
+        "M15 ATR volatility passed validation."
     )
 
-    if signal == "BUY":
-        if structure_level >= entry:
-            return _wait_result(
-                "No valid support structure below the entry.",
-                trends,
-                reasons,
-            )
+    # Step 5: Confirmed market structure.
+    try:
+        structure_level = _get_market_structure(
+            m15_data,
+            signal,
+        )
+    except ValueError as error:
+        return _wait_result(
+            f"Market structure unavailable: {error}",
+            trends,
+            reasons,
+        )
 
+    if signal == "BUY":
         stop_loss = min(
             entry - (1.5 * atr),
             structure_level - (0.1 * atr),
@@ -213,13 +344,6 @@ def confirm_entry(h4_data, h1_data, m15_data):
         risk_distance = entry - stop_loss
 
     else:
-        if structure_level <= entry:
-            return _wait_result(
-                "No valid resistance structure above the entry.",
-                trends,
-                reasons,
-            )
-
         stop_loss = max(
             entry + (1.5 * atr),
             structure_level + (0.1 * atr),
@@ -254,17 +378,20 @@ def confirm_entry(h4_data, h1_data, m15_data):
             reasons,
         )
 
-    reasons.append("Market structure supports the proposed stop loss.")
-    reasons.append("Estimated risk/reward ratio is 1:2.")
+    reasons.append(
+        f"Confirmed swing structure level: {structure_level:.2f}."
+    )
+
+    reasons.append(
+        "Market structure supports the proposed stop loss."
+    )
+
+    reasons.append(
+        "Estimated risk/reward ratio is 1:2."
+    )
 
     # Step 7: Confidence scoring.
-    confidence = 0
-
-    confidence += 35  # Three-timeframe trend alignment
-    confidence += 25  # MACD momentum
-    confidence += 15  # RSI confirmation
-    confidence += 15  # Market structure
-    confidence += 10  # ATR validation
+    confidence = 100
 
     return {
         "decision": signal,
@@ -276,6 +403,7 @@ def confirm_entry(h4_data, h1_data, m15_data):
         "risk_reward_ratio": 2.0,
         "atr": float(atr),
         "rsi": float(rsi),
+        "market_structure": float(structure_level),
         "reasons": reasons,
         "warnings": warnings,
         "analysis_only": True,
@@ -283,8 +411,11 @@ def confirm_entry(h4_data, h1_data, m15_data):
         "orders_sent": False,
     }
 
-
-def _wait_result(reason, trends=None, previous_reasons=None):
+def _wait_result(
+    reason,
+    trends=None,
+    previous_reasons=None,
+):
     """Return a safe WAIT result."""
 
     reasons = list(previous_reasons or [])
@@ -300,6 +431,7 @@ def _wait_result(reason, trends=None, previous_reasons=None):
         "risk_reward_ratio": None,
         "atr": None,
         "rsi": None,
+        "market_structure": None,
         "reasons": reasons,
         "warnings": [],
         "analysis_only": True,
