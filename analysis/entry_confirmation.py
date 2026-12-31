@@ -1,5 +1,6 @@
 
-"""Entry confirmation engine for T.A ALPHA - GOLD AI.
+"""
+Entry confirmation engine for T.A ALPHA - GOLD AI.
 
 Analysis only.
 Manual trading only.
@@ -596,8 +597,5 @@ def confirm_entry(h4_data, h1_data, m15_data):
             "orders_sent": False,
         }
 
-    except (ValueError, TypeError, KeyError, ArithmeticError) as error:
-        return _wait_result(
-            f"Entry analysis validation failed: {error}",
-            warnings=warnings,
-        )
+    except (ValueError, TypeError, KeyError, ArithmeticError):
+        raise
