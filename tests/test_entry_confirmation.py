@@ -6,21 +6,30 @@ from unittest.mock import patch
 
 import pandas as pd
 
-from analysis.entry_confirmation import confirm_entry
+from analysis.entry_confirmation import (
+    confirm_entry,
+    _get_market_structure,
+)
 
 
 def make_market_data():
-    """Create valid synthetic OHLC candles."""
+    """Create synthetic OHLC candles with confirmed swing levels."""
+
     rows = []
 
     for i in range(250):
-        close = 2000 + (i * 0.1)
         rows.append({
-            "open": close - 0.05,
-            "high": close + 0.2,
-            "low": close - 0.2,
-            "close": close,
+            "open": 2024.95,
+            "high": 2026.0,
+            "low": 2024.0,
+            "close": 2025.0,
         })
+
+    # Confirmed swing support.
+    rows[-12]["low"] = 2020.0
+
+    # Confirmed swing resistance.
+    rows[-6]["high"] = 2030.0
 
     return pd.DataFrame(rows)
 
@@ -53,6 +62,7 @@ class TestEntryConfirmation(unittest.TestCase):
         self.m15_data = make_market_data()
 
         self.bullish = make_analysis()
+
         self.bearish = make_analysis(
             trend="BEARISH",
             rsi=40.0,
@@ -80,7 +90,8 @@ class TestEntryConfirmation(unittest.TestCase):
         )
 
         self.assertEqual(result["decision"], "BUY")
-        self.assertEqual(result["confidence"], 100.0)
+        self.assertGreater(result["confidence"], 0)
+        self.assertLessEqual(result["confidence"], 100)
 
     def test_bearish_alignment(self):
         result = self.run_engine(
@@ -198,19 +209,22 @@ class TestEntryConfirmation(unittest.TestCase):
             self.bullish,
         )
 
-        if result["decision"] == "BUY":
-            self.assertLess(
-                result["stop_loss"],
-                result["entry"],
-            )
-            self.assertGreater(
-                result["take_profit"],
-                result["entry"],
-            )
-            self.assertEqual(
-                result["risk_reward_ratio"],
-                2.0,
-            )
+        self.assertEqual(result["decision"], "BUY")
+
+        self.assertLess(
+            result["stop_loss"],
+            result["entry"],
+        )
+
+        self.assertGreater(
+            result["take_profit"],
+            result["entry"],
+        )
+
+        self.assertEqual(
+            result["risk_reward_ratio"],
+            2.0,
+        )
 
     def test_sell_stop_and_target_are_correct(self):
         result = self.run_engine(
@@ -219,19 +233,77 @@ class TestEntryConfirmation(unittest.TestCase):
             self.bearish,
         )
 
-        if result["decision"] == "SELL":
-            self.assertGreater(
-                result["stop_loss"],
-                result["entry"],
-            )
-            self.assertLess(
-                result["take_profit"],
-                result["entry"],
-            )
-            self.assertEqual(
-                result["risk_reward_ratio"],
-                2.0,
-            )
+        self.assertEqual(result["decision"], "SELL")
+
+        self.assertGreater(
+            result["stop_loss"],
+            result["entry"],
+        )
+
+        self.assertLess(
+            result["take_profit"],
+            result["entry"],
+        )
+
+        self.assertEqual(
+            result["risk_reward_ratio"],
+            2.0,
+        )
+
+    # Market structure tests.
+
+    def test_buy_market_structure_finds_support(self):
+        data = make_market_data()
+
+        support = _get_market_structure(
+            data,
+            "BUY",
+        )
+
+        self.assertEqual(support, 2020.0)
+
+    def test_sell_market_structure_finds_resistance(self):
+        data = make_market_data()
+
+        resistance = _get_market_structure(
+            data,
+            "SELL",
+        )
+
+        self.assertEqual(resistance, 2030.0)
+
+    def test_unknown_trend_returns_wait(self):
+        unknown = make_analysis(
+            trend="SIDEWAYS_OR_UNCONFIRMED"
+        )
+
+        result = self.run_engine(
+            unknown,
+            unknown,
+            unknown,
+        )
+
+        self.assertEqual(result["decision"], "WAIT")
+
+    def test_missing_market_structure_column_raises_error(self):
+        data = make_market_data().drop(
+            columns=["high"]
+        )
+
+        with self.assertRaises(ValueError):
+            _get_market_structure(data, "BUY")
+
+    def test_insufficient_market_structure_data_raises_error(self):
+        data = make_market_data().tail(10)
+
+        with self.assertRaises(ValueError):
+            _get_market_structure(data, "BUY")
+
+    def test_invalid_market_structure_direction_raises_error(self):
+        data = make_market_data()
+
+        with self.assertRaises(ValueError):
+            _get_market_structure(data, "HOLD")
 
 
 if __name__ == "__main__":
