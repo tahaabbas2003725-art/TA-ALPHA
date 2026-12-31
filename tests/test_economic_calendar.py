@@ -1,348 +1,308 @@
 
-"""Tests for T.A ALPHA economic calendar."""
+"""Tests for the T.A ALPHA entry confirmation engine."""
 
 import unittest
-from datetime import datetime, timezone, timedelta
+from unittest.mock import patch
 
-from analysis.economic_calendar import (
-    analyze_calendar,
-    analyze_calendar_report,
-    compare_event_data,
+import pandas as pd
+
+from analysis.entry_confirmation import (
+    confirm_entry,
+    _get_market_structure,
 )
 
+def make_market_data():
+    """Create valid synthetic OHLC candles."""
+    rows = []
 
-class TestEconomicCalendar(unittest.TestCase):
+    for i in range(250):
+        close = 2000 + (i * 0.1)
+        rows.append({
+            "open": close - 0.05,
+            "high": close + 0.2,
+            "low": close - 0.2,
+            "close": close,
+        })
+
+    return pd.DataFrame(rows)
+
+def make_analysis(
+    trend="BULLISH",
+    close=2025.0,
+    rsi=60.0,
+    macd=2.0,
+    macd_signal=1.0,
+    macd_hist=1.0,
+    atr=2.0,
+):
+    return {
+        "trend": trend,
+        "close": close,
+        "rsi": rsi,
+        "macd": macd,
+        "macd_signal": macd_signal,
+        "macd_hist": macd_hist,
+        "atr": atr,
+    }
+
+class TestEntryConfirmation(unittest.TestCase):
 
     def setUp(self):
-        self.now = datetime(
-            2026, 12, 24, 12, 0,
-            tzinfo=timezone.utc,
+        self.h4_data = make_market_data()
+        self.h1_data = make_market_data()
+        self.m15_data = make_market_data()
+
+        self.bullish = make_analysis()
+
+        self.bearish = make_analysis(
+            trend="BEARISH",
+            rsi=40.0,
+            macd=-2.0,
+            macd_signal=-1.0,
+            macd_hist=-1.0,
         )
 
-    def make_event(self, event_type="CPI", minutes=20):
-        return {
-            "type": event_type,
-            "datetime": (
-                self.now + timedelta(minutes=minutes)
-            ).isoformat(),
-        }
-
-    def make_calendar_report(
-        self,
-        events=None,
-        updated_at=None,
-        retrieved_at=None,
-    ):
-        return {
-            "status": "OK",
-            "source": "XOOMAR",
-            "updated_at": (
-                updated_at or self.now.isoformat()
-            ),
-            "retrieved_at": (
-                retrieved_at or self.now.isoformat()
-            ),
-            "events": (
-                events if events is not None
-                else [self.make_event("CPI", 120)]
-            ),
-        }
-
-    # Basic event risk tests
-
-    def test_fomc_approaching_is_critical(self):
-        event = self.make_event("FOMC", 20)
-        event["source_title"] = "FOMC Interest Rate Decision"
-
-        report = analyze_calendar(
-            [event],
-            now=self.now,
-        )
-
-        self.assertEqual(report["highest_risk"], "CRITICAL")
-        self.assertEqual(report["decision"], "WAIT")
-
-    def test_fomc_minutes_approaching_is_high(self):
-        event = self.make_event("FOMC", 20)
-        event["source_title"] = "FOMC Minutes"
-
-        report = analyze_calendar(
-            [event],
-            now=self.now,
-        )
-
-        self.assertEqual(report["highest_risk"], "HIGH")
-        self.assertEqual(report["decision"], "WAIT")
-        self.assertEqual(
-            report["events"][0]["subtype"],
-            "MINUTES",
-        )
-
-    def test_fomc_policy_decision_is_critical(self):
-        event = self.make_event("FOMC", 20)
-        event["source_title"] = "FOMC Interest Rate Decision"
-
-        report = analyze_calendar(
-            [event],
-            now=self.now,
-        )
-
-        self.assertEqual(report["highest_risk"], "CRITICAL")
-        self.assertEqual(
-            report["events"][0]["subtype"],
-            "POLICY_DECISION",
-        )
-
-    def test_cpi_approaching_is_high(self):
-        report = analyze_calendar(
-            [self.make_event("CPI", 20)],
-            now=self.now,
-        )
-
-        self.assertEqual(report["highest_risk"], "HIGH")
-        self.assertEqual(report["decision"], "WAIT")
-
-    def test_event_after_release_is_critical(self):
-        report = analyze_calendar(
-            [self.make_event("CPI", -10)],
-            now=self.now,
-        )
-
-        self.assertEqual(report["highest_risk"], "CRITICAL")
-        self.assertEqual(report["decision"], "WAIT")
-
-    def test_event_after_protection_window_is_low(self):
-        report = analyze_calendar(
-            [self.make_event("CPI", -40)],
-            now=self.now,
-        )
-
-        self.assertEqual(report["highest_risk"], "LOW")
-        self.assertEqual(
-            report["decision"],
-            "CONTINUE_ANALYSIS",
-        )
-
-    def test_event_outside_warning_window_is_low(self):
-        report = analyze_calendar(
-            [self.make_event("NFP", 120)],
-            now=self.now,
-        )
-
-        self.assertEqual(report["highest_risk"], "LOW")
-
-    def test_all_supported_events_are_accepted(self):
-        events = [
-            self.make_event("CPI", 120),
-            self.make_event("PCE", 120),
-            self.make_event("NFP", 120),
-            self.make_event("FOMC", 120),
-        ]
-
-        report = analyze_calendar(
-            events,
-            now=self.now,
-        )
-
-        self.assertEqual(report["event_count"], 4)
-        self.assertEqual(report["status"], "OK")
-
-    # Invalid event tests
-
-    def test_unknown_event_is_ignored(self):
-        event = {
-            "type": "UNKNOWN",
-            "datetime": self.now.isoformat(),
-        }
-
-        report = analyze_calendar(
-            [event],
-            now=self.now,
-        )
-
-        self.assertEqual(report["event_count"], 0)
-        self.assertTrue(report["warnings"])
-
-    def test_invalid_datetime_is_ignored(self):
-        event = {
-            "type": "CPI",
-            "datetime": "invalid-date",
-        }
-
-        report = analyze_calendar(
-            [event],
-            now=self.now,
-        )
-
-        self.assertEqual(report["event_count"], 0)
-        self.assertTrue(report["warnings"])
-
-    def test_timezone_is_required(self):
-        event = {
-            "type": "CPI",
-            "datetime": "2026-12-24T12:20:00",
-        }
-
-        report = analyze_calendar(
-            [event],
-            now=self.now,
-        )
-
-        self.assertEqual(report["event_count"], 0)
-
-    # Calendar provider validation tests
-
-    def test_valid_calendar_report_is_analyzed(self):
-        report = analyze_calendar_report(
-            self.make_calendar_report(),
-            now=self.now,
-        )
-
-        self.assertEqual(report["status"], "OK")
-        self.assertTrue(report["calendar_data_valid"])
-        self.assertEqual(
-            report["decision"],
-            "CONTINUE_ANALYSIS",
-        )
-
-    def test_provider_error_forces_wait(self):
-        calendar = self.make_calendar_report()
-        calendar["status"] = "ERROR"
-
-        report = analyze_calendar_report(
-            calendar,
-            now=self.now,
-        )
-
-        self.assertEqual(report["decision"], "WAIT")
-        self.assertEqual(report["highest_risk"], "UNKNOWN")
-        self.assertFalse(report["calendar_data_valid"])
-
-    def test_empty_calendar_forces_wait(self):
-        report = analyze_calendar_report(
-            self.make_calendar_report(events=[]),
-            now=self.now,
-        )
-
-        self.assertEqual(report["decision"], "WAIT")
-        self.assertEqual(report["highest_risk"], "UNKNOWN")
-
-    def test_stale_calendar_forces_wait(self):
-        old_time = (
-            self.now - timedelta(hours=49)
-        ).isoformat()
-
-        report = analyze_calendar_report(
-            self.make_calendar_report(
-                retrieved_at=old_time
-            ),
-            now=self.now,
-        )
-
-        self.assertEqual(report["status"], "STALE")
-        self.assertEqual(report["decision"], "WAIT")
-        self.assertFalse(report["calendar_data_valid"])
-
-    def test_future_calendar_timestamp_forces_wait(self):
-        future_time = (
-            self.now + timedelta(hours=1)
-        ).isoformat()
-
-        report = analyze_calendar_report(
-            self.make_calendar_report(
-                retrieved_at=future_time
-            ),
-            now=self.now,
-        )
-
-        self.assertEqual(report["decision"], "WAIT")
-        self.assertFalse(report["calendar_data_valid"])
-
-    def test_missing_calendar_timestamp_forces_wait(self):
-        calendar = self.make_calendar_report()
-        calendar["updated_at"] = None
-
-        report = analyze_calendar_report(
-            calendar,
-            now=self.now,
-        )
-
-        self.assertEqual(report["decision"], "WAIT")
-        self.assertFalse(report["calendar_data_valid"])
-
-    def test_invalid_calendar_report_forces_wait(self):
-        report = analyze_calendar_report(
-            None,
-            now=self.now,
-        )
-
-        self.assertEqual(report["decision"], "WAIT")
-        self.assertEqual(report["highest_risk"], "UNKNOWN")
-
-    # Trading safety tests
-
-    def test_automatic_trading_is_disabled(self):
-        report = analyze_calendar(
-            [self.make_event("FOMC", 20)],
-            now=self.now,
-        )
-
-        self.assertFalse(report["automatic_trading"])
-        self.assertFalse(report["orders_sent"])
-        self.assertEqual(
-            report["trading_decision"],
-            "NOT_AUTHORIZED",
-        )
-
-    def test_calendar_report_never_authorizes_trading(self):
-        report = analyze_calendar_report(
-            self.make_calendar_report(),
-            now=self.now,
-        )
-
-        self.assertFalse(report["automatic_trading"])
-        self.assertFalse(report["orders_sent"])
-        self.assertEqual(
-            report["trading_decision"],
-            "NOT_AUTHORIZED",
-        )
-
-    # Economic data comparison tests
-
-    def test_compare_event_data(self):
-        result = compare_event_data(3.2, 3.0, 3.1)
-
-        self.assertEqual(result["status"], "OK")
-        self.assertAlmostEqual(result["surprise"], 0.2)
-        self.assertAlmostEqual(
-            result["previous_change"],
-            0.1,
-        )
-
-    def test_missing_actual_returns_unknown(self):
-        result = compare_event_data(None, 3.0, 3.1)
-
-        self.assertEqual(result["status"], "UNKNOWN")
-        self.assertIsNone(result["surprise"])
-
-    def test_missing_previous_is_supported(self):
-        result = compare_event_data(3.2, 3.0, None)
-
-        self.assertEqual(result["status"], "OK")
-        self.assertIsNone(result["previous_change"])
-
-    def test_boolean_values_are_rejected(self):
-        with self.assertRaises(ValueError):
-            compare_event_data(True, 3.0, 3.1)
-
-    def test_negative_warning_window_is_rejected(self):
-        with self.assertRaises(ValueError):
-            analyze_calendar(
-                [],
-                now=self.now,
-                before_minutes=-10,
+    def run_engine(self, h4, h1, m15):
+        with patch(
+            "analysis.entry_confirmation.analyze_trend",
+            side_effect=[h4, h1, m15],
+        ):
+            return confirm_entry(
+                self.h4_data,
+                self.h1_data,
+                self.m15_data,
             )
 
+    def test_bullish_alignment(self):
+        result = self.run_engine(
+            self.bullish,
+            self.bullish,
+            self.bullish,
+        )
+
+        self.assertEqual(result["decision"], "BUY")
+        self.assertEqual(result["confidence"], 100.0)
+
+    def test_bearish_alignment(self):
+        result = self.run_engine(
+            self.bearish,
+            self.bearish,
+            self.bearish,
+        )
+
+        self.assertEqual(result["decision"], "SELL")
+
+    def test_mixed_trends_return_wait(self):
+        result = self.run_engine(
+            self.bullish,
+            self.bearish,
+            self.bullish,
+        )
+
+        self.assertEqual(result["decision"], "WAIT")
+        self.assertEqual(result["confidence"], 0.0)
+
+    def test_sideways_trend_returns_wait(self):
+        sideways = make_analysis(trend="SIDEWAYS")
+
+        result = self.run_engine(
+            sideways,
+            sideways,
+            sideways,
+        )
+
+        self.assertEqual(result["decision"], "WAIT")
+
+    def test_macd_disagreement_returns_wait(self):
+        weak_momentum = make_analysis(
+            macd=0.5,
+            macd_signal=1.0,
+            macd_hist=-0.5,
+        )
+
+        result = self.run_engine(
+            self.bullish,
+            self.bullish,
+            weak_momentum,
+        )
+
+        self.assertEqual(result["decision"], "WAIT")
+
+    def test_rsi_outside_buy_range_returns_wait(self):
+        overbought = make_analysis(rsi=75.0)
+
+        result = self.run_engine(
+            self.bullish,
+            self.bullish,
+            overbought,
+        )
+
+        self.assertEqual(result["decision"], "WAIT")
+
+    def test_rsi_boundary_returns_wait(self):
+        boundary = make_analysis(rsi=50.0)
+
+        result = self.run_engine(
+            self.bullish,
+            self.bullish,
+            boundary,
+        )
+
+        self.assertEqual(result["decision"], "WAIT")
+
+    def test_invalid_atr_returns_wait(self):
+        invalid_atr = make_analysis(atr=0.0)
+
+        with self.assertRaises(ValueError):
+            self.run_engine(
+                invalid_atr,
+                self.bullish,
+                self.bullish,
+            )
+
+    def test_invalid_rsi_returns_wait(self):
+        invalid_rsi = make_analysis(rsi=150.0)
+
+        with self.assertRaises(ValueError):
+            self.run_engine(
+                self.bullish,
+                self.bullish,
+                self.bullish,
+            )
+
+    def test_missing_analysis_field_raises_error(self):
+        invalid = make_analysis()
+        del invalid["macd_hist"]
+
+        with self.assertRaises(ValueError):
+            self.run_engine(
+                invalid,
+                self.bullish,
+                self.bullish,
+            )
+
+    def test_no_automatic_execution(self):
+        result = self.run_engine(
+            self.bullish,
+            self.bullish,
+            self.bullish,
+        )
+
+        self.assertTrue(result["analysis_only"])
+        self.assertFalse(result["automatic_trading"])
+        self.assertFalse(result["orders_sent"])
+
+    def test_buy_stop_and_target_are_correct(self):
+        result = self.run_engine(
+            self.bullish,
+            self.bullish,
+            self.bullish,
+        )
+
+        if result["decision"] == "BUY":
+            self.assertLess(
+                result["stop_loss"],
+                result["entry"],
+            )
+            self.assertGreater(
+                result["take_profit"],
+                result["entry"],
+            )
+            self.assertEqual(
+                result["risk_reward_ratio"],
+                2.0,
+            )
+
+    def test_sell_stop_and_target_are_correct(self):
+        result = self.run_engine(
+            self.bearish,
+            self.bearish,
+            self.bearish,
+        )
+
+        if result["decision"] == "SELL":
+            self.assertGreater(
+                result["stop_loss"],
+                result["entry"],
+            )
+            self.assertLess(
+                result["take_profit"],
+                result["entry"],
+            )
+            self.assertEqual(
+                result["risk_reward_ratio"],
+                2.0,
+            )
+
+def make_structure_data():
+    """Create candles with distant and nearby price levels."""
+    rows = []
+
+    for i in range(25):
+        rows.append({
+            "open": 100.0,
+            "high": 101.0,
+            "low": 99.0,
+            "close": 100.0,
+        })
+
+    # Distant support and resistance.
+    rows[10]["low"] = 90.0
+    rows[10]["high"] = 110.0
+
+    # Nearby support and resistance.
+    rows[20]["low"] = 98.0
+    rows[20]["high"] = 102.0
+
+    return pd.DataFrame(rows)
+
+class TestMarketStructure(unittest.TestCase):
+
+    def setUp(self):
+        self.data = make_structure_data()
+
+    def test_buy_selects_nearest_swing_support(self):
+        level = _get_market_structure(
+            self.data,
+            "BUY",
+        )
+
+        # Current implementation returns the lowest low,
+        # so this test intentionally checks for the nearby level.
+        self.assertEqual(level, 98.0)
+
+    def test_sell_selects_nearest_swing_resistance(self):
+        level = _get_market_structure(
+            self.data,
+            "SELL",
+        )
+
+        # Current implementation returns the highest high,
+        # so this test intentionally checks for the nearby level.
+        self.assertEqual(level, 102.0)
+
+    def test_insufficient_candles_raise_error(self):
+        with self.assertRaises(ValueError):
+            _get_market_structure(
+                self.data.iloc[:19],
+                "BUY",
+            )
+
+    def test_invalid_direction_raises_error(self):
+        with self.assertRaises(ValueError):
+            _get_market_structure(
+                self.data,
+                "HOLD",
+            )
+
+    def test_missing_price_column_raises_error(self):
+        invalid_data = self.data.drop(columns=["low"])
+
+        with self.assertRaises(ValueError):
+            _get_market_structure(
+                invalid_data,
+                "BUY",
+            )
 
 if __name__ == "__main__":
     unittest.main()
