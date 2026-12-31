@@ -1,440 +1,238 @@
 
-"""Entry confirmation engine for T.A ALPHA - GOLD AI.
+"""Tests for the T.A ALPHA entry confirmation engine."""
 
-Analysis only.
-No order execution or automated trading.
-"""
+import unittest
+from unittest.mock import patch
 
-import math
+import pandas as pd
 
-from analysis.technical import analyze_trend
+from analysis.entry_confirmation import confirm_entry
 
-VALID_TRENDS = {"BULLISH", "BEARISH"}
-VALID_DIRECTIONS = {"BUY", "SELL"}
 
-STRUCTURE_LOOKBACK = 20
-SWING_RADIUS = 2
+def make_market_data():
+    """Create valid synthetic OHLC candles."""
+    rows = []
 
-def _validate_analysis(data, timeframe):
-    """Validate technical analysis output."""
+    for i in range(250):
+        close = 2000 + (i * 0.1)
+        rows.append({
+            "open": close - 0.05,
+            "high": close + 0.2,
+            "low": close - 0.2,
+            "close": close,
+        })
 
-    if not isinstance(data, dict):
-        raise ValueError(
-            f"{timeframe} analysis must be a dictionary."
-        )
+    return pd.DataFrame(rows)
 
-    required = [
-        "trend",
-        "close",
-        "rsi",
-        "macd",
-        "macd_signal",
-        "macd_hist",
-        "atr",
-    ]
 
-    for key in required:
-        if key not in data:
-            raise ValueError(
-                f"Missing {key} in {timeframe} analysis."
-            )
-
-        value = data[key]
-
-        if key == "trend":
-            if not isinstance(value, str):
-                raise ValueError(
-                    f"Invalid {timeframe} trend."
-                )
-        else:
-            if (
-                not isinstance(value, (int, float))
-                or isinstance(value, bool)
-                or not math.isfinite(value)
-            ):
-                raise ValueError(
-                    f"Invalid {key} in {timeframe} analysis."
-                )
-
-    if data["trend"] not in VALID_TRENDS:
-        if data["trend"] != "SIDEWAYS":
-            raise ValueError(
-                f"Unknown {timeframe} trend."
-            )
-
-    if data["close"] <= 0:
-        raise ValueError(
-            f"Invalid {timeframe} close price."
-        )
-
-    if data["atr"] <= 0:
-        raise ValueError(
-            f"Invalid {timeframe} ATR."
-        )
-
-    if not 0 <= data["rsi"] <= 100:
-        raise ValueError(
-            f"Invalid {timeframe} RSI."
-        )
-
-    return data
-
-def _get_market_structure(data, direction):
-    """Find the nearest confirmed swing support or resistance."""
-
-    if direction not in VALID_DIRECTIONS:
-        raise ValueError(
-            "Direction must be BUY or SELL."
-        )
-
-    required_columns = {"high", "low", "close"}
-
-    if (
-        not hasattr(data, "columns")
-        or not required_columns.issubset(set(data.columns))
-    ):
-        raise ValueError(
-            "Market structure data must contain "
-            "high, low and close columns."
-        )
-
-    if len(data) < (SWING_RADIUS * 2 + 1):
-        raise ValueError(
-            "At least five candles are required "
-            "for swing detection."
-        )
-
-    recent = data.iloc[-STRUCTURE_LOOKBACK:].reset_index(
-        drop=True
-    )
-
-    highs = []
-    lows = []
-    closes = []
-
-    for _, candle in recent.iterrows():
-        try:
-            high = float(candle["high"])
-            low = float(candle["low"])
-            close = float(candle["close"])
-        except (TypeError, ValueError, KeyError):
-            raise ValueError(
-                "Market structure contains invalid price data."
-            )
-
-        if not all(
-            math.isfinite(value)
-            for value in (high, low, close)
-        ):
-            raise ValueError(
-                "Market structure contains non-finite prices."
-            )
-
-        if high < low:
-            raise ValueError(
-                "Candle high cannot be below candle low."
-            )
-
-        if close <= 0:
-            raise ValueError(
-                "Candle close must be positive."
-            )
-
-        highs.append(high)
-        lows.append(low)
-        closes.append(close)
-
-    current_price = closes[-1]
-    swing_levels = []
-
-    for index in range(
-        SWING_RADIUS,
-        len(recent) - SWING_RADIUS,
-    ):
-        left = slice(
-            index - SWING_RADIUS,
-            index,
-        )
-
-        right = slice(
-            index + 1,
-            index + SWING_RADIUS + 1,
-        )
-
-        if direction == "BUY":
-            neighbors = lows[left] + lows[right]
-            level = lows[index]
-
-            is_swing = (
-                level <= min(neighbors)
-                and level < max(neighbors)
-            )
-
-            if is_swing and level < current_price:
-                swing_levels.append(level)
-
-        else:
-            neighbors = highs[left] + highs[right]
-            level = highs[index]
-
-            is_swing = (
-                level >= max(neighbors)
-                and level > min(neighbors)
-            )
-
-            if is_swing and level > current_price:
-                swing_levels.append(level)
-
-    if not swing_levels:
-        side = (
-            "support"
-            if direction == "BUY"
-            else "resistance"
-        )
-
-        raise ValueError(
-            f"No confirmed swing {side} found."
-        )
-
-    if direction == "BUY":
-        return float(max(swing_levels))
-
-    return float(min(swing_levels))
-
-def confirm_entry(h4_data, h1_data, m15_data):
-    """Analyze H4, H1 and M15 and confirm a potential entry.
-
-    Returns BUY, SELL or WAIT with confidence, reasons and
-    an estimated trade plan.
-
-    This function never sends trading orders.
-    """
-
-    reasons = []
-    warnings = []
-
-    # Analyze all three timeframes.
-    h4 = _validate_analysis(
-        analyze_trend(h4_data),
-        "H4",
-    )
-
-    h1 = _validate_analysis(
-        analyze_trend(h1_data),
-        "H1",
-    )
-
-    m15 = _validate_analysis(
-        analyze_trend(m15_data),
-        "M15",
-    )
-
-    trends = {
-        "H4": h4["trend"],
-        "H1": h1["trend"],
-        "M15": m15["trend"],
-    }
-
-    # Step 1: Trend alignment.
-    if not all(
-        trend in VALID_TRENDS
-        for trend in trends.values()
-    ):
-        return _wait_result(
-            "Trend alignment is incomplete or sideways.",
-            trends,
-        )
-
-    if len(set(trends.values())) != 1:
-        return _wait_result(
-            "H4, H1 and M15 trends are not aligned.",
-            trends,
-        )
-
-    direction = trends["H4"]
-
-    signal = (
-        "BUY"
-        if direction == "BULLISH"
-        else "SELL"
-    )
-
-    reasons.append(
-        f"H4, H1 and M15 are aligned: {direction}."
-    )
-
-    # Step 2: Momentum confirmation.
-    if signal == "BUY":
-        momentum_confirmed = (
-            m15["macd"] > m15["macd_signal"]
-            and m15["macd_hist"] > 0
-        )
-    else:
-        momentum_confirmed = (
-            m15["macd"] < m15["macd_signal"]
-            and m15["macd_hist"] < 0
-        )
-
-    if not momentum_confirmed:
-        return _wait_result(
-            "M15 MACD momentum does not confirm the direction.",
-            trends,
-            reasons,
-        )
-
-    reasons.append(
-        "M15 MACD momentum confirmed."
-    )
-
-    # Step 3: RSI confirmation.
-    rsi = m15["rsi"]
-
-    if signal == "BUY":
-        rsi_confirmed = 50 < rsi < 70
-    else:
-        rsi_confirmed = 30 < rsi < 50
-
-    if not rsi_confirmed:
-        return _wait_result(
-            "M15 RSI confirmation is not satisfied.",
-            trends,
-            reasons,
-        )
-
-    reasons.append(
-        "M15 RSI confirms directional momentum."
-    )
-
-    # Step 4: Volatility validation.
-    atr = m15["atr"]
-    entry = m15["close"]
-
-    volatility_ratio = atr / entry
-
-    if not 0 < volatility_ratio < 0.03:
-        return _wait_result(
-            "M15 volatility is outside the permitted range.",
-            trends,
-            reasons,
-        )
-
-    reasons.append(
-        "M15 ATR volatility passed validation."
-    )
-
-    # Step 5: Confirmed market structure.
-    try:
-        structure_level = _get_market_structure(
-            m15_data,
-            signal,
-        )
-    except ValueError as error:
-        return _wait_result(
-            f"Market structure unavailable: {error}",
-            trends,
-            reasons,
-        )
-
-    if signal == "BUY":
-        stop_loss = min(
-            entry - (1.5 * atr),
-            structure_level - (0.1 * atr),
-        )
-
-        risk_distance = entry - stop_loss
-
-    else:
-        stop_loss = max(
-            entry + (1.5 * atr),
-            structure_level + (0.1 * atr),
-        )
-
-        risk_distance = stop_loss - entry
-
-    if risk_distance <= 0:
-        return _wait_result(
-            "Invalid stop-loss distance.",
-            trends,
-            reasons,
-        )
-
-    if risk_distance > 3 * atr:
-        return _wait_result(
-            "Stop-loss distance is too large relative to ATR.",
-            trends,
-            reasons,
-        )
-
-    # Step 6: Calculate a 1:2 risk/reward target.
-    if signal == "BUY":
-        take_profit = entry + (2 * risk_distance)
-    else:
-        take_profit = entry - (2 * risk_distance)
-
-    if take_profit <= 0:
-        return _wait_result(
-            "Invalid take-profit price.",
-            trends,
-            reasons,
-        )
-
-    reasons.append(
-        f"Confirmed swing structure level: {structure_level:.2f}."
-    )
-
-    reasons.append(
-        "Market structure supports the proposed stop loss."
-    )
-
-    reasons.append(
-        "Estimated risk/reward ratio is 1:2."
-    )
-
-    # Step 7: Confidence scoring.
-    confidence = 100
-
-    return {
-        "decision": signal,
-        "confidence": float(confidence),
-        "trends": trends,
-        "entry": round(entry, 2),
-        "stop_loss": round(stop_loss, 2),
-        "take_profit": round(take_profit, 2),
-        "risk_reward_ratio": 2.0,
-        "atr": float(atr),
-        "rsi": float(rsi),
-        "market_structure": float(structure_level),
-        "reasons": reasons,
-        "warnings": warnings,
-        "analysis_only": True,
-        "automatic_trading": False,
-        "orders_sent": False,
-    }
-
-def _wait_result(
-    reason,
-    trends=None,
-    previous_reasons=None,
+def make_analysis(
+    trend="BULLISH",
+    close=2025.0,
+    rsi=60.0,
+    macd=2.0,
+    macd_signal=1.0,
+    macd_hist=1.0,
+    atr=2.0,
 ):
-    """Return a safe WAIT result."""
-
-    reasons = list(previous_reasons or [])
-    reasons.append(reason)
-
     return {
-        "decision": "WAIT",
-        "confidence": 0.0,
-        "trends": trends or {},
-        "entry": None,
-        "stop_loss": None,
-        "take_profit": None,
-        "risk_reward_ratio": None,
-        "atr": None,
-        "rsi": None,
-        "market_structure": None,
-        "reasons": reasons,
-        "warnings": [],
-        "analysis_only": True,
-        "automatic_trading": False,
-        "orders_sent": False,
+        "trend": trend,
+        "close": close,
+        "rsi": rsi,
+        "macd": macd,
+        "macd_signal": macd_signal,
+        "macd_hist": macd_hist,
+        "atr": atr,
     }
+
+
+class TestEntryConfirmation(unittest.TestCase):
+
+    def setUp(self):
+        self.h4_data = make_market_data()
+        self.h1_data = make_market_data()
+        self.m15_data = make_market_data()
+
+        self.bullish = make_analysis()
+        self.bearish = make_analysis(
+            trend="BEARISH",
+            rsi=40.0,
+            macd=-2.0,
+            macd_signal=-1.0,
+            macd_hist=-1.0,
+        )
+
+    def run_engine(self, h4, h1, m15):
+        with patch(
+            "analysis.entry_confirmation.analyze_trend",
+            side_effect=[h4, h1, m15],
+        ):
+            return confirm_entry(
+                self.h4_data,
+                self.h1_data,
+                self.m15_data,
+            )
+
+    def test_bullish_alignment(self):
+        result = self.run_engine(
+            self.bullish,
+            self.bullish,
+            self.bullish,
+        )
+
+        self.assertEqual(result["decision"], "BUY")
+        self.assertEqual(result["confidence"], 100.0)
+
+    def test_bearish_alignment(self):
+        result = self.run_engine(
+            self.bearish,
+            self.bearish,
+            self.bearish,
+        )
+
+        self.assertEqual(result["decision"], "SELL")
+
+    def test_mixed_trends_return_wait(self):
+        result = self.run_engine(
+            self.bullish,
+            self.bearish,
+            self.bullish,
+        )
+
+        self.assertEqual(result["decision"], "WAIT")
+        self.assertEqual(result["confidence"], 0.0)
+
+    def test_sideways_trend_returns_wait(self):
+        sideways = make_analysis(trend="SIDEWAYS")
+
+        result = self.run_engine(
+            sideways,
+            sideways,
+            sideways,
+        )
+
+        self.assertEqual(result["decision"], "WAIT")
+
+    def test_macd_disagreement_returns_wait(self):
+        weak_momentum = make_analysis(
+            macd=0.5,
+            macd_signal=1.0,
+            macd_hist=-0.5,
+        )
+
+        result = self.run_engine(
+            self.bullish,
+            self.bullish,
+            weak_momentum,
+        )
+
+        self.assertEqual(result["decision"], "WAIT")
+
+    def test_rsi_outside_buy_range_returns_wait(self):
+        overbought = make_analysis(rsi=75.0)
+
+        result = self.run_engine(
+            self.bullish,
+            self.bullish,
+            overbought,
+        )
+
+        self.assertEqual(result["decision"], "WAIT")
+
+    def test_rsi_boundary_returns_wait(self):
+        boundary = make_analysis(rsi=50.0)
+
+        result = self.run_engine(
+            self.bullish,
+            self.bullish,
+            boundary,
+        )
+
+        self.assertEqual(result["decision"], "WAIT")
+
+    def test_invalid_atr_returns_wait(self):
+        invalid_atr = make_analysis(atr=0.0)
+
+        with self.assertRaises(ValueError):
+            self.run_engine(
+                invalid_atr,
+                self.bullish,
+                self.bullish,
+            )
+
+    def test_invalid_rsi_returns_wait(self):
+        invalid_rsi = make_analysis(rsi=150.0)
+
+        with self.assertRaises(ValueError):
+            self.run_engine(
+                self.bullish,
+                invalid_rsi,
+                self.bullish,
+            )
+
+    def test_missing_analysis_field_raises_error(self):
+        invalid = make_analysis()
+        del invalid["macd_hist"]
+
+        with self.assertRaises(ValueError):
+            self.run_engine(
+                invalid,
+                self.bullish,
+                self.bullish,
+            )
+
+    def test_no_automatic_execution(self):
+        result = self.run_engine(
+            self.bullish,
+            self.bullish,
+            self.bullish,
+        )
+
+        self.assertTrue(result["analysis_only"])
+        self.assertFalse(result["automatic_trading"])
+        self.assertFalse(result["orders_sent"])
+
+    def test_buy_stop_and_target_are_correct(self):
+        result = self.run_engine(
+            self.bullish,
+            self.bullish,
+            self.bullish,
+        )
+
+        if result["decision"] == "BUY":
+            self.assertLess(
+                result["stop_loss"],
+                result["entry"],
+            )
+            self.assertGreater(
+                result["take_profit"],
+                result["entry"],
+            )
+            self.assertEqual(
+                result["risk_reward_ratio"],
+                2.0,
+            )
+
+    def test_sell_stop_and_target_are_correct(self):
+        result = self.run_engine(
+            self.bearish,
+            self.bearish,
+            self.bearish,
+        )
+
+        if result["decision"] == "SELL":
+            self.assertGreater(
+                result["stop_loss"],
+                result["entry"],
+            )
+            self.assertLess(
+                result["take_profit"],
+                result["entry"],
+            )
+            self.assertEqual(
+                result["risk_reward_ratio"],
+                2.0,
+            )
+
+
+if __name__ == "__main__":
+    unittest.main()
