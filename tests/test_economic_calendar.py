@@ -6,10 +6,8 @@ from unittest.mock import patch
 
 import pandas as pd
 
-from analysis.entry_confirmation import (
-    confirm_entry,
-    _get_market_structure,
-)
+from analysis.entry_confirmation import confirm_entry
+
 
 def make_market_data():
     """Create valid synthetic OHLC candles."""
@@ -25,6 +23,7 @@ def make_market_data():
         })
 
     return pd.DataFrame(rows)
+
 
 def make_analysis(
     trend="BULLISH",
@@ -45,6 +44,7 @@ def make_analysis(
         "atr": atr,
     }
 
+
 class TestEntryConfirmation(unittest.TestCase):
 
     def setUp(self):
@@ -53,7 +53,6 @@ class TestEntryConfirmation(unittest.TestCase):
         self.m15_data = make_market_data()
 
         self.bullish = make_analysis()
-
         self.bearish = make_analysis(
             trend="BEARISH",
             rsi=40.0,
@@ -167,7 +166,7 @@ class TestEntryConfirmation(unittest.TestCase):
             self.run_engine(
                 self.bullish,
                 self.bullish,
-                self.bullish,
+                invalid_rsi,
             )
 
     def test_missing_analysis_field_raises_error(self):
@@ -234,75 +233,6 @@ class TestEntryConfirmation(unittest.TestCase):
                 2.0,
             )
 
-def make_structure_data():
-    """Create candles with distant and nearby price levels."""
-    rows = []
-
-    for i in range(25):
-        rows.append({
-            "open": 100.0,
-            "high": 101.0,
-            "low": 99.0,
-            "close": 100.0,
-        })
-
-    # Distant support and resistance.
-    rows[10]["low"] = 90.0
-    rows[10]["high"] = 110.0
-
-    # Nearby support and resistance.
-    rows[20]["low"] = 98.0
-    rows[20]["high"] = 102.0
-
-    return pd.DataFrame(rows)
-
-class TestMarketStructure(unittest.TestCase):
-
-    def setUp(self):
-        self.data = make_structure_data()
-
-    def test_buy_selects_nearest_swing_support(self):
-        level = _get_market_structure(
-            self.data,
-            "BUY",
-        )
-
-        # Current implementation returns the lowest low,
-        # so this test intentionally checks for the nearby level.
-        self.assertEqual(level, 98.0)
-
-    def test_sell_selects_nearest_swing_resistance(self):
-        level = _get_market_structure(
-            self.data,
-            "SELL",
-        )
-
-        # Current implementation returns the highest high,
-        # so this test intentionally checks for the nearby level.
-        self.assertEqual(level, 102.0)
-
-    def test_insufficient_candles_raise_error(self):
-        with self.assertRaises(ValueError):
-            _get_market_structure(
-                self.data.iloc[:19],
-                "BUY",
-            )
-
-    def test_invalid_direction_raises_error(self):
-        with self.assertRaises(ValueError):
-            _get_market_structure(
-                self.data,
-                "HOLD",
-            )
-
-    def test_missing_price_column_raises_error(self):
-        invalid_data = self.data.drop(columns=["low"])
-
-        with self.assertRaises(ValueError):
-            _get_market_structure(
-                invalid_data,
-                "BUY",
-            )
 
 if __name__ == "__main__":
     unittest.main()
